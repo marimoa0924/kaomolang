@@ -40,11 +40,12 @@ namespace Kaomoji
         int target = -1, cardSel = -1, wordSel = -1;
         Emo eye = Emo.Neutral, mouth = Emo.Neutral;
         Decor decor;
-        readonly Dictionary<int, (Result r, string delta)> replyFx = new();
+        readonly Dictionary<int, (Result r, string delta, string face)> replyFx = new();
         (Result r, string delta, bool? jackpot, string scene, string face, int comments)? uploadFx;
         (Result r, Emo? mouth, string delta)? dmFx;
         string coolFx;
         int diaryPick = -1;
+        Person dmWho; // DM 탭에서 연 대화방
         float hoverHeat = -1, hoverNext = -1;
         readonly Dictionary<App, Vector2> scrolls = new();
 
@@ -66,7 +67,7 @@ namespace Kaomoji
 
         Font dot, body, round; // DotGothic16: 카오모지·숫자 / Gowun Dodum: 본문 / Dongle: 제목
         GUIStyle label, small, dotStyle, faceStyle, roundStyle, panel, winStyle, titleStyle, btn, bubbleBtn, card, bubble, stampStyle,
-                 taskbar, toastStyle, coachStyle, tabOn, tabOff, badge, darkBox, paper, terminal;
+                 taskbar, toastStyle, avatar, ring, chatThem, chatMe, photo, pill, flat, inputBar, divider, unreadDot, nameStyle, coachStyle, tabOn, tabOff, badge, darkBox, paper, terminal;
         readonly Dictionary<Emo, GUIStyle> chips = new(), partBtn = new(), partSel = new();
         readonly Dictionary<string, Texture2D> texCache = new();
         Texture2D bgDay, bgSmear, bgPurple, wave, tail, noise;
@@ -98,7 +99,7 @@ namespace Kaomoji
                 new() { Target = "dm", Text = "아침 DM이다. 상대 기분에 맞는 눈을 골라\n[리액션]하라.", Done = () => S.Dm.R != null && dmFx == null },
                 new() { Target = "btn_explore", Text = "[탐색]하라.", Done = () => exploring || !Morning1() },
                 new() { Target = "post_0", Text = "■는 네가 못 읽는 글자다.\n이모지와 사진으로 기분을 짐작하라.", Next = true, Done = () => !Morning1(), When = () => exploring },
-                new() { Target = "reply_0", Text = "[답장] → 눈과 입 → [보내기].", Done = () => S.Replies.Any(r => r != null) || !Morning1(), When = () => exploring && target < 0 },
+                new() { Target = "reply_0", Text = "💬 → 눈과 입 → [답글].", Done = () => S.Replies.Any(r => r != null) || !Morning1(), When = () => exploring && target < 0 },
                 new() { Target = "close_Sns", Text = "다 답했으면 × 로 닫아라.\n닫아야 시간이 흐른다.", Done = () => !Morning1(), When = () => S.Replies.All(r => r != null) },
                 new() { Target = "btn_explore", Text = "오후다. 밤까지 같은 식으로.", Next = true, Done = () => S.Day > 1 || S.Slot == Slot.Sleep },
                 new() { Target = "diary", Text = "오늘 장면 하나를 골라 붙여라.\n그 장면이 내일을 돕는다.", Done = () => S.Day > 1, When = () => S.Slot == Slot.Sleep },
@@ -168,7 +169,7 @@ namespace Kaomoji
         void ResetDayView()
         {
             open.Clear(); exploring = coolMenu = false; // 날이 바뀌면 열린 창은 모두 닫힌다
-            replyFx.Clear(); uploadFx = null; dmFx = null; coolFx = null; diaryPick = -1; target = -1; cardSel = -1;
+            replyFx.Clear(); uploadFx = null; dmFx = null; coolFx = null; diaryPick = -1; target = -1; cardSel = -1; dmWho = null;
             eye = mouth = Emo.Neutral; decor = null;
             if (Growth.TryGetValue(S.Day, out var g)) Toast("★ 성장", $"{g.stamp}  {g.what}");
         }
@@ -317,7 +318,7 @@ namespace Kaomoji
         {
             if (!open.Contains(App.Sns)) open.Add(App.Sns);
             open.Remove(App.Sns); open.Add(App.Sns); // 맨 위로
-            snsTab = tab; scrolls[App.Sns] = Vector2.zero; target = -1;
+            snsTab = tab; scrolls[App.Sns] = Vector2.zero; target = -1; dmWho = null;
         }
 
         // 탐색·업로드 중인 SNS를 닫으면 행동이 끝나고 시간이 흐른다
@@ -335,6 +336,7 @@ namespace Kaomoji
         {
             origin = WinRect(a).position;
             TitleBar(AppName(a), () => Close(a), $"close_{a}");
+            if (a == App.Sns) SnsHeader();
             scrolls[a] = GUILayout.BeginScrollView(scrolls.TryGetValue(a, out var sc) ? sc : Vector2.zero); // 세로만
             switch (a)
             {
@@ -346,6 +348,7 @@ namespace Kaomoji
                 case App.Settings: DrawSettings(); break;
             }
             GUILayout.EndScrollView();
+            if (a == App.Sns && !exploring && snsTab != 2) SnsNav();
             // [가안] 창 위에 걸터앉은 버섯 괴생물
             if (a == App.Sns || a == App.Dict) GUI.Label(new Rect(WinRect(a).width - 90, 2, 60, 24), "🍄(･ω･)", dotStyle);
         }
@@ -463,45 +466,31 @@ namespace Kaomoji
             return "◉ ◉\n" + face;
         }
 
-        // 일반 이벤트: 픽셀 캐릭터 둘이 마주 서고 아래 대사창, 대사창 오른쪽에 리액션 버튼 (페르소나식)
+        // 일반 이벤트: 메신저 대화방. 위 상대 머리줄, 말풍선(상대 왼쪽 · 나 오른쪽), 아래 카오모지 키보드 + 입력줄
         void DrawDm()
         {
             var d = S.Dm;
-            TitleBar($"✉ DM · {d.Who.Name}", null);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(Hero() + "\n" + (dmFx == null ? Face(eye, mouth) : d.Reply), new GUIStyle(faceStyle) { fontSize = 34 });
+            ChatHeader(d.Who, null);
             GUILayout.FlexibleSpace();
-            GUILayout.Label("◁ ▷", new GUIStyle(faceStyle) { fontSize = 22 });
-            GUILayout.FlexibleSpace();
-            GUILayout.Label(d.Who.Icon + "\n" + (dmFx == null ? "" : Face(d.Msg.Mood, d.Msg.Mood)), new GUIStyle(faceStyle) { fontSize = 34 });
-            GUILayout.EndHorizontal();
-            GUILayout.FlexibleSpace();
+            Thread(d.Who, 2);
+            GUILayout.Label("오늘", new GUIStyle(small) { alignment = TextAnchor.MiddleCenter });
+            if (S.On(Feature.Typing) && d.R == null) Them(d.Who, new string('•', d.Msg.Strength)); // 입력 중 점 = 감정 세기. 깜빡이지 않는다
+            Them(d.Who, DmText(d), "dm");
             if (dmFx is { } fx)
             {
+                Me(d.Reply, "읽음");
                 Stamp(fx.r, fx.delta);
                 if (fx.mouth is { } m) GUILayout.Label($"입 획득  {E[m].Mouth}", chips[m]);
-                Hearts(d.Who);
+                Btn("계속 ▶", () => dmFx = null, true, pill);
+                return;
             }
-            else Builder(null, Balance.HeatAct);
-            GUILayout.BeginHorizontal(paper); // 대사창
-            GUILayout.BeginVertical();
-            GUILayout.Label(d.Who.Name, dotStyle);
-            if (S.On(Feature.Typing) && d.R == null) GUILayout.Label(new string('…', d.Msg.Strength), dotStyle);
-            GUILayout.Label(d.Who.Kaomoji ? d.Msg.Text : Censor(d.Msg.Text, d.Who.Id.Length * 13 + S.Day, d.Who.Foreign ? 3 : 0), new GUIStyle(label) { fontSize = 22 });
-            GUILayout.EndVertical();
-            Mark("dm");
-            if (dmFx != null) Btn("▶", () => dmFx = null, true, btn, GUILayout.Width(90), GUILayout.Height(70));
-            else
+            Builder();
+            InputBar(() =>
             {
-                Btn("리액션", () =>
-                {
-                    var res = S.AnswerDm(eye, mouth);
-                    dmFx = (res.r, res.mouth, Fmt(res.d));
-                    eye = mouth = Emo.Neutral;
-                }, true, btn, GUILayout.Width(90), GUILayout.Height(70));
-                HoverHeat(Balance.HeatAct);
-            }
-            GUILayout.EndHorizontal();
+                var res = S.AnswerDm(eye, mouth);
+                dmFx = (res.r, res.mouth, Fmt(res.d));
+                eye = mouth = Emo.Neutral;
+            }, Balance.HeatAct, "보내기");
         }
 
         void Hearts(Person p)
@@ -585,75 +574,236 @@ namespace Kaomoji
             }, S.Scenes.Count == 0 || diaryPick >= 0);
         }
 
-        // ---------- SNS ----------
+        // ---------- SNS: 피드(타임라인) · DM(받은 메시지함 → 대화방) · 새 게시물 ----------
+
+        const string MyHandle = "◉_◉", MyIcon = "◉◉";
+
+        void SnsHeader()
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("kaoline", new GUIStyle(roundStyle) { fontSize = 34 });
+            GUILayout.FlexibleSpace();
+            if (exploring) GUILayout.Label($"탐색 중  답글 {S.Replies.Count(r => r != null)}/{S.Feed.Count}", small);
+            GUILayout.EndHorizontal();
+        }
+
+        // 아래 탭 막대
+        void SnsNav()
+        {
+            GUILayout.Box(GUIContent.none, divider);
+            GUILayout.BeginHorizontal();
+            Btn(snsTab == 0 ? "■ 🏠 홈" : "🏠 홈", () => { snsTab = 0; dmWho = null; }, true, flat);
+            bool unread = S.Dm.R == null;
+            Btn((snsTab == 1 ? "■ " : "") + (unread ? "✉ DM ●" : "✉ DM"), () => { snsTab = 1; dmWho = null; }, true, flat);
+            GUILayout.EndHorizontal();
+        }
 
         void DrawSns()
         {
-            if (!exploring && snsTab != 2)
-            {
-                GUILayout.BeginHorizontal();
-                Btn("피드", () => snsTab = 0, true, snsTab == 0 ? tabOn : tabOff);
-                Btn("DM", () => snsTab = 1, true, snsTab == 1 ? tabOn : tabOff);
-                GUILayout.EndHorizontal();
-            }
-            if (snsTab == 2) DrawUpload();
-            else if (snsTab == 1) DrawDmTab();
-            else for (int i = 0; i < S.Feed.Count; i++) DrawPost(i);
+            if (snsTab == 2) { DrawUpload(); return; }
+            if (snsTab == 1) { DrawDmTab(); return; }
+            if (!exploring) DrawStories();
+            for (int i = 0; i < S.Feed.Count; i++) DrawPost(i);
         }
 
+        // 위쪽 동그라미 줄: 만난 사람들. 누르면 대화방
+        void DrawStories()
+        {
+            GUILayout.BeginHorizontal();
+            foreach (var p in People.Where(p => S.Day >= p.Day))
+            {
+                GUILayout.BeginVertical(GUILayout.Width(64));
+                GUILayout.BeginVertical(ring, GUILayout.Width(52));
+                Avatar(p.Icon, 44);
+                GUILayout.EndVertical();
+                GUILayout.Label(p.Name, new GUIStyle(small) { alignment = TextAnchor.MiddleCenter, wordWrap = false, clipping = TextClipping.Clip });
+                GUILayout.EndVertical();
+                var pp = p;
+                if (GUI.Button(GUILayoutUtility.GetLastRect(), GUIContent.none, GUIStyle.none)) pending = () => { snsTab = 1; dmWho = pp; };
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.Box(GUIContent.none, divider);
+        }
+
+        void Avatar(string glyph, float size) => GUILayout.Label(glyph, avatar, GUILayout.Width(size), GUILayout.Height(size));
+
+        // 타임라인 글: 프로필 | 이름 · 시간 / 본문 / 사진 / 답글·공유·좋아요·조회수
         void DrawPost(int i)
         {
             var p = S.Feed[i];
-            GUILayout.BeginVertical(card);
+            string name = S.Conquest >= 0.9f && !p.Holdout ? CrowdFace(i) : Handle(p);
+            int h = p.Id.Sum(c => c);
+            bool done = replyFx.TryGetValue(i, out var fx);
             GUILayout.BeginHorizontal();
-            if (p.Mention) GUILayout.Label("@", badge, GUILayout.Width(26));
-            GUILayout.Label(S.Conquest >= 0.9f && !p.Holdout ? CrowdFace(i) : Handle(p), dotStyle);
-            if (S.On(Feature.Typing) && S.Replies[i] == null) GUILayout.Label(new string('…', Math.Min(3, p.Answers.Length + (p.WantsCreepy ? 2 : 0) + (p.Text.Count(c => c == '!') > 1 ? 1 : 0))), dotStyle);
+            Avatar(name.Split(' ').Last(), 40);
+            GUILayout.BeginVertical();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(name, nameStyle);
+            GUILayout.Label($"· {(i + 1) * 7}분", small);
+            GUILayout.FlexibleSpace();
+            if (S.On(Feature.Typing) && S.Replies[i] == null) GUILayout.Label(new string('•', Math.Min(3, p.Answers.Length + (p.WantsCreepy ? 2 : 0) + (p.Text.Count(c => c == '!') > 1 ? 1 : 0))), dotStyle);
+            if (p.Mention) GUILayout.Label("@나", badge);
             GUILayout.EndHorizontal();
-            GUILayout.Label(Censor(p.Text, p.Id.Sum(c => c), 0, p.Holdout), new GUIStyle(label) { fontSize = 19 });
+            GUILayout.Label(Censor(p.Text, h, 0, p.Holdout), new GUIStyle(label) { fontSize = 18 });
             Mark($"post_{i}");
-            GUILayout.Label($"[사진] {p.Clue}", small);
-            if (replyFx.TryGetValue(i, out var fx)) Stamp(fx.r, fx.delta);
-            else if (exploring && S.Replies[i] == null)
+            GUILayout.Label($"🖼  {p.Clue}", photo, GUILayout.Height(76));
+            GUILayout.BeginHorizontal();
+            Btn($"💬 {h % 9 + (done ? 1 : 0)}", () => { target = i; eye = mouth = Emo.Neutral; }, exploring && S.Replies[i] == null && target != i, flat, GUILayout.Width(64));
+            Mark($"reply_{i}");
+            GUILayout.Label($"🔁 {h % 13}", small);
+            GUILayout.Label($"♥ {h % 97 + 4 + (done ? 1 : 0)}", small);
+            GUILayout.Label($"📊 {h * 7 % 900 + 100}", small);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            if (done)
             {
-                if (target == i) Builder(() => SendReply(i), S.HeatPerAct);
-                else { Btn("답장", () => { target = i; eye = mouth = Emo.Neutral; }, true, btn, GUILayout.Width(90)); Mark($"reply_{i}"); }
+                // 내 답글이 글 아래 이어진다
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("↳", small, GUILayout.Width(16));
+                Avatar(MyIcon, 26);
+                GUILayout.Label(MyHandle, nameStyle);
+                GUILayout.Label(fx.face, chatMe);
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+                Stamp(fx.r, fx.delta);
+            }
+            else if (target == i)
+            {
+                GUILayout.Label($"↳ {name} 님에게 답글", small);
+                Builder();
+                InputBar(() => SendReply(i), S.HeatPerAct, "답글");
             }
             GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
+            GUILayout.Box(GUIContent.none, divider);
         }
 
         void SendReply(int i)
         {
+            var face = Face(eye, mouth);
             var (r, d, syn) = S.Reply(i, eye, mouth);
-            replyFx[i] = (r, Fmt(d));
+            replyFx[i] = (r, Fmt(d), face);
             if (syn != null) Toast("★ 시너지", $"{syn.Name}  {Face(syn.Eye, syn.Mouth)}");
             target = -1; eye = mouth = Emo.Neutral;
         }
 
+        // ---------- DM: 받은 메시지함 → 대화방 ----------
+
+        string DmText(DmLog d) => d.Who.Kaomoji ? d.Msg.Text : Censor(d.Msg.Text, d.Msg.Text.Length * 13, d.Who.Foreign ? 3 : 0);
+
         void DrawDmTab()
         {
-            foreach (var p in People.Where(p => S.Day >= p.Day)) Hearts(p);
-            GUILayout.Space(6);
-            foreach (var d in Enumerable.Reverse(S.DmHistory).Take(6))
-                GUILayout.Label($"{d.Who.Icon}  {(d.Who.Kaomoji ? d.Msg.Text : Censor(d.Msg.Text, d.Who.Id.Length, d.Who.Foreign ? 3 : 0))}   ↩ {d.Reply}  [{ResultName(d.R.Value)}]", bubble);
+            if (dmWho != null)
+            {
+                ChatHeader(dmWho, () => dmWho = null);
+                Thread(dmWho, 99);
+                if (S.Dm.Who == dmWho && S.Dm.R == null) { Them(dmWho, DmText(S.Dm)); GUILayout.Label("답장은 가운데 화면에서", small); }
+                return;
+            }
+            GUILayout.Label("메시지", nameStyle);
+            foreach (var p in People.Where(p => S.Day >= p.Day))
+            {
+                var last = S.DmHistory.LastOrDefault(x => x.Who == p);
+                bool unread = S.Dm.Who == p && S.Dm.R == null;
+                GUILayout.BeginHorizontal();
+                Avatar(p.Icon, 44);
+                GUILayout.BeginVertical();
+                GUILayout.Label(p.Name, nameStyle);
+                GUILayout.Label(unread ? "새 메시지" : last != null ? $"나: {last.Reply}" : "", small);
+                GUILayout.EndVertical();
+                GUILayout.FlexibleSpace();
+                if (unread) GUILayout.Box(GUIContent.none, unreadDot, GUILayout.Width(12), GUILayout.Height(12));
+                GUILayout.EndHorizontal();
+                var pp = p;
+                if (GUI.Button(GUILayoutUtility.GetLastRect(), GUIContent.none, GUIStyle.none)) pending = () => dmWho = pp;
+                GUILayout.Box(GUIContent.none, divider);
+            }
         }
 
-        // 인스타그램식: 소재 카드 하나 고르고 얼굴 조립
+        void ChatHeader(Person p, Action back)
+        {
+            GUILayout.BeginHorizontal();
+            if (back != null) Btn("←", back, true, flat, GUILayout.Width(32));
+            Avatar(p.Icon, 36);
+            GUILayout.BeginVertical();
+            GUILayout.Label(p.Name, nameStyle);
+            GUILayout.Label("활동 중", small);
+            GUILayout.EndVertical();
+            GUILayout.FlexibleSpace();
+            Hearts(p);
+            GUILayout.EndHorizontal();
+            GUILayout.Box(GUIContent.none, divider);
+        }
+
+        // 지난 대화 max개 (오늘 DM은 빼고)
+        void Thread(Person p, int max)
+        {
+            foreach (var x in S.DmHistory.Where(x => x.Who == p && x != S.Dm).Reverse().Take(max).Reverse())
+            {
+                Them(p, DmText(x));
+                Me(x.Reply, null);
+            }
+        }
+
+        void Them(Person p, string text, string mark = null)
+        {
+            GUILayout.BeginHorizontal();
+            Avatar(p.Icon, 28);
+            GUILayout.Label(text, chatThem, GUILayout.MaxWidth(300));
+            if (mark != null) Mark(mark);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+        }
+
+        void Me(string face, string seen)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(face, chatMe);
+            GUILayout.EndHorizontal();
+            if (seen != null) GUILayout.Label(seen, new GUIStyle(small) { alignment = TextAnchor.MiddleRight });
+        }
+
+        // ---------- 새 게시물 → 올린 게시물 ----------
+
         void DrawUpload()
         {
             if (uploadFx is { } u)
             {
-                GUILayout.Label($"[사진] {u.scene}", card, GUILayout.Height(80));
-                GUILayout.Label(u.face + (u.jackpot != null ? "  ⌇ᛟ⟟⌇ᚱ" : ""), new GUIStyle(faceStyle) { fontSize = 34 }); // 과열: 외계어가 섞인다
+                GUILayout.BeginHorizontal();
+                GUILayout.BeginVertical(ring, GUILayout.Width(38));
+                Avatar(MyIcon, 30);
+                GUILayout.EndVertical();
+                GUILayout.Label(MyHandle, nameStyle);
+                GUILayout.FlexibleSpace();
+                GUILayout.Label("···", dotStyle);
+                GUILayout.EndHorizontal();
+                GUILayout.Label($"🖼\n{u.scene}", photo, GUILayout.Height(200));
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("♥  💬  ✈", new GUIStyle(dotStyle) { fontSize = 22 });
+                GUILayout.FlexibleSpace();
+                GUILayout.Label("🔖", new GUIStyle(dotStyle) { fontSize = 22 });
+                GUILayout.EndHorizontal();
                 Stamp(u.r, u.delta + (u.jackpot == true ? "  ★×2" : ""));
-                GUILayout.Label($"♥ {S.Followers / 3 + 7:#,0}", dotStyle); // 좋아요: 왼쪽 아래, 팔로워에 비례
-                for (int c = 0; c < u.comments; c++) GUILayout.Label($"{Handle(Pool[(c * 37 + S.Day) % Pool.Count])}  {Censor(Pool[(c * 53 + S.Day) % Pool.Count].Text, c * 31, 0)}", small);
+                GUILayout.Label($"좋아요 {S.Followers / 3 + 7:#,0}개", nameStyle); // 팔로워에 비례
+                GUILayout.Label($"{MyHandle}  {u.face}" + (u.jackpot != null ? "  ⌇ᛟ⟟⌇ᚱ" : ""), dotStyle); // 과열: 외계어가 섞인다
+                GUILayout.Label($"댓글 {u.comments}개 모두 보기", small);
+                for (int c = 0; c < u.comments; c++)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label(Handle(Pool[(c * 37 + S.Day) % Pool.Count]), nameStyle);
+                    GUILayout.Label(Censor(Pool[(c * 53 + S.Day) % Pool.Count].Text, c * 31, 0), small);
+                    GUILayout.EndHorizontal();
+                }
                 return;
             }
             if (S.Cards.Count == 0) return;
             cardSel = Mathf.Clamp(cardSel, 0, S.Cards.Count - 1);
-            GUILayout.BeginHorizontal();
-            for (int k = 0; k < S.Cards.Count; k++) { int kk = k; Btn($"[사진]\n{S.Cards[k].Scene}", () => cardSel = kk, true, cardSel == k ? tabOn : card, GUILayout.Height(70)); }
+            GUILayout.Label("새 게시물", nameStyle);
+            GUILayout.Label($"🖼\n{S.Cards[cardSel].Scene}", photo, GUILayout.Height(170));
+            GUILayout.BeginHorizontal(); // 아래 사진 고르기 줄
+            for (int k = 0; k < S.Cards.Count; k++) { int kk = k; Btn($"🖼\n{S.Cards[k].Scene}", () => cardSel = kk, true, cardSel == k ? tabOn : tabOff, GUILayout.Height(60)); }
             GUILayout.EndHorizontal();
             if (S.Decors.Count > 0)
             {
@@ -662,21 +812,22 @@ namespace Kaomoji
                 GUILayout.EndHorizontal();
             }
             if (S.Overheated) GUILayout.Label("~ 과열: 외계어가 섞인다", badge);
-            Builder(() =>
+            Builder();
+            InputBar(() =>
             {
                 var c = S.Cards[cardSel];
                 var face = Face(eye, mouth, decor);
                 var (r, d, jackpot) = S.Upload(cardSel, eye, mouth, decor);
                 uploadFx = (r, Fmt(d), jackpot, c.Scene, face, Math.Min(12, 2 + S.Day % 4 + S.Followers / 800));
                 eye = mouth = Emo.Neutral; decor = null;
-            }, Balance.HeatAct, "▣ 게시");
+            }, Balance.HeatAct, "공유");
         }
 
-        // ---------- 카오모지 조립 (DM, 답장, 업로드 공용). 눈이 감정을 정한다. send가 null이면 보내기 버튼은 밖에 ----------
+        // ---------- 카오모지 키보드 (DM, 답글, 게시물 공용). 눈이 감정을 정한다 ----------
 
-        void Builder(Action send, float heat, string sendLabel = "보내기")
+        void Builder()
         {
-            if (send != null) GUILayout.Label(Face(eye, mouth, decor), new GUIStyle(faceStyle) { fontSize = 36 });
+            GUILayout.BeginVertical(card);
             GUILayout.BeginHorizontal();
             GUILayout.Label("눈", small, GUILayout.Width(24));
             foreach (var e in PartOrder) { var ee = e; Btn($"{E[e].EyeL} {E[e].EyeR}", () => eye = ee, true, eye == e ? partSel[e] : partBtn[e]); }
@@ -690,9 +841,19 @@ namespace Kaomoji
                 else GUILayout.Label("?", partBtn[e]); // 아직 못 얻은 입
             }
             GUILayout.EndHorizontal();
-            if (send == null) return;
-            Btn(sendLabel, send);
+            GUILayout.EndVertical();
+        }
+
+        // 입력줄: 조립 중인 얼굴 + 둥근 보내기 버튼
+        void InputBar(Action send, float heat, string sendLabel)
+        {
+            GUILayout.BeginHorizontal(inputBar);
+            Avatar(MyIcon, 28);
+            GUILayout.Label(Face(eye, mouth, decor), new GUIStyle(dotStyle) { fontSize = 24 });
+            GUILayout.FlexibleSpace();
+            Btn(sendLabel, send, true, pill, GUILayout.Width(84));
             HoverHeat(heat);
+            GUILayout.EndHorizontal();
         }
 
         // ---------- 글 가리기: ■ 검열, 보이는 글자 몇 개, 단어 기호, 전염 ----------
@@ -955,9 +1116,9 @@ namespace Kaomoji
         }
 
         // 둥근 모서리(반지름 5) + 1픽셀 테두리. 아래쪽 2픽셀은 그림자색으로 볼록하게
-        static Texture2D Round(string face, string line, string shade = null)
+        static Texture2D Round(string face, string line, string shade = null, int rad = 5)
         {
-            const int n = 16, rad = 5;
+            int n = Math.Max(16, rad * 2 + 2);
             var t = new Texture2D(n, n) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
             for (int x = 0; x < n; x++)
                 for (int y = 0; y < n; y++)
@@ -1087,6 +1248,20 @@ namespace Kaomoji
             bubbleBtn = Button(Round(Pal.Bubble, Pal.BubbleDark, Pal.BubbleDark), Round(Pal.Lightest, Pal.BubbleDark, Pal.BubbleDark), Round(Pal.BubbleDark, Pal.Line), dot);
             tabOn = Button(Round(Pal.TitleA, Pal.Line), Round(Pal.TitleA, Pal.Line), Round(Pal.TitleA, Pal.Line));
             tabOff = Button(Round(Pal.WinFace, Pal.Line), Round(Pal.BtnLight, Pal.Line), Round(Pal.BtnPress, Pal.Line));
+
+            // SNS · 메신저
+            GUIStyle Circle(GUIStyle x) { x.border = new RectOffset(9, 9, 9, 9); return x; }
+            nameStyle = Text(dot, 15); nameStyle.wordWrap = false;
+            avatar = Circle(Boxed(Round(Pal.Lightest, Pal.Line, null, 8), 0)); avatar.font = dot; avatar.fontSize = 15; avatar.alignment = TextAnchor.MiddleCenter; avatar.wordWrap = false; avatar.clipping = TextClipping.Clip;
+            ring = Circle(Boxed(Round(Pal.Hot, Pal.Hot, null, 8), 3));
+            unreadDot = Circle(Boxed(Round(Pal.Hot, Pal.Hot, null, 8), 0));
+            chatThem = Circle(Boxed(Round(Pal.Lightest, Pal.Gray, null, 8), 10)); chatThem.fontSize = 17;
+            chatMe = Circle(Boxed(Round(Pal.TitleA, Pal.TitleA, null, 8), 10)); chatMe.font = dot; chatMe.fontSize = 20; chatMe.wordWrap = false;
+            photo = Boxed(Round(Pal.Bubble, Pal.BubbleDark)); photo.font = dot; photo.alignment = TextAnchor.MiddleCenter;
+            inputBar = Circle(Boxed(Round(Pal.Lightest, Pal.Line, null, 8), 4));
+            pill = Circle(Button(Round(Pal.TitleA, Pal.Line, Pal.BtnDark, 8), Round(Pal.BtnLight, Pal.Line, Pal.BtnDark, 8), Round(Pal.BtnPress, Pal.Line, null, 8), dot));
+            flat = Button(Tex(Pal.WinFace), Tex(Pal.BtnLight), Tex(Pal.BtnPress), dot); flat.border = new RectOffset(0, 0, 0, 0);
+            divider = new GUIStyle { fixedHeight = 1, stretchWidth = true, margin = new RectOffset(0, 0, 6, 6) }; divider.normal.background = Tex(Pal.Line);
 
             foreach (var e in PartOrder)
             {
