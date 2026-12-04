@@ -166,6 +166,18 @@ namespace Kaomoji.Tests
         }
 
         [Test]
+        public void TutorialDefersSpecialEvent()
+        {
+            var s = New();
+            s.Tutorial = true;
+            AnswerDm(s);
+            Assert.IsNotNull(s.Special);
+            Assert.IsTrue(s.CanAct); // 튜토리얼 중엔 특수 이벤트가 막지 않는다
+            s.Tutorial = false;
+            Assert.IsFalse(s.CanAct);
+        }
+
+        [Test]
         public void WordPagesConfirmOnlyWhenAllThreeRight()
         {
             var s = New();

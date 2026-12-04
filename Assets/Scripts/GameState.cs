@@ -60,7 +60,9 @@ namespace Kaomoji
         public GameState(int? seed = null)
         {
             rng = seed.HasValue ? new Random(seed.Value) : new Random();
-            pool = Pool.OrderBy(_ => rng.Next()).ToList(); // 다회차: 판마다 다른 글
+            // 1일차는 튜토리얼용 고정 글(반짝·축축·따끔 쉬운 글), 그다음부터 판마다 섞인 글 (다회차)
+            var day1 = new[] { 0, 18, 32, 1, 19, 33 }.Select(i => Pool[i]).ToList();
+            pool = day1.Concat(Pool.Except(day1).OrderBy(_ => rng.Next())).ToList();
             StartDay();
         }
 
@@ -68,7 +70,9 @@ namespace Kaomoji
         public float Conquest => Math.Min(1, (float)Followers / Balance.FollowerGoal);
         public float HeatPerAct => Day >= Balance.GrowHeat ? Balance.HeatActSkilled : Balance.HeatAct;
         public float CoolBonus => Day >= Balance.GrowCool ? Balance.CoolGrowth : 0;
-        public bool CanAct => Slot != Slot.Sleep && !Busy && Dm?.R != null && Special == null && Ending == Ending.None;
+        public bool Tutorial;                  // 튜토리얼 동안 특수 이벤트는 미룬다 (끝나면 뜬다)
+        public bool SpecialNow => Special != null && !Tutorial;
+        public bool CanAct => Slot != Slot.Sleep && !Busy && Dm?.R != null && !SpecialNow && Ending == Ending.None;
         public bool FastCoolUsed => lastFastCool == Day;
         public bool FastCoolRisky => Day - lastFastCool <= Balance.FastCoolWindow;
 

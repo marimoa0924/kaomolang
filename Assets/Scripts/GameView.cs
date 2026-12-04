@@ -1,6 +1,6 @@
-// 카오라인 화면 (스펙 v6): 태블릿 한 장. 위 작업표시줄 | 왼쪽 State | 가운데 화면(앱·이벤트) | 오른쪽 탐색·업로드·냉각.
-// 규칙: 색은 32색(Pal)만, 검정은 글자에만, 깜빡임 없음. 결과는 문장 대신 도장 + 변화 줄.
-// shortcut: IMGUI와 코드로 만든 텍스처뿐. 픽셀 아트가 나오면 uGUI/UI Toolkit으로 바꾸고 GameState는 그대로 쓴다.
+// 카오라인 화면 (스펙 v6 섹션 3): 화면 전체가 태블릿. 위 작업표시줄 | 왼쪽 State·감정 포스터 | 가운데 방 | 오른쪽 말풍선 버튼.
+// 앱은 가운데 위에 창으로 뜬다 (스테이지 매니저식, 정해진 자리). 색은 32색(Pal)만, 검정은 글자에만, 깜빡임·반투명 없음.
+// shortcut: IMGUI와 코드로 만든 텍스처·글자 그림뿐. 픽셀 아트가 나오면 uGUI/UI Toolkit으로 바꾸고 GameState는 그대로 쓴다.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -14,16 +14,16 @@ namespace Kaomoji
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Boot() { if (FindAnyObjectByType<GameView>() == null) new GameObject("Kaoline").AddComponent<GameView>(); }
 
-        enum App { None, Sns, Dict, Traits, Home, Settings }
+        enum App { Sns = 1, Dict, Traits, Home, Alerts, Settings }
 
         // 32색 중 쓰는 것들 (스펙 17-1 쓰임 표)
         static class Pal
         {
-            public const string Letterbox = "#DFD5F7", BgTop = "#CBECFF", BgBottom = "#FFD3EC", SmearTop = "#F5D8F6", SmearBottom = "#EEB1F7",
+            public const string Letterbox = "#DFD5F7", BgTop = "#FFE3FA", BgBottom = "#FFD3EC", SmearTop = "#F5D8F6", SmearBottom = "#EEB1F7",
                 Bezel = "#CCB8F7", Lightest = "#ECFEFF", WinFace = "#E8F6FF", Line = "#CCB8F7", Gray = "#D6DAE5",
-                TitleA = "#FFA9DE", TitleB = "#BAE2FC", ErrA = "#F29CFF", ErrB = "#FFA4D5", Purple = "#D5B7F5", PurpleDeep = "#E3D0FD",
-                BtnFace = "#FFDCF2", BtnLight = "#FFE3FA", BtnDark = "#EEB1F7", BtnPress = "#FFB9DE",
-                Paper = "#FFDDF8", PaperDark = "#F1CCF5", Bubble = "#D8EFFF", BubbleDark = "#BAE2FC", Taskbar = "#FFC1F2",
+                TitleA = "#FFA9DE", TitleB = "#BAE2FC", ErrA = "#F29CFF", Purple = "#D5B7F5", PurpleDeep = "#E3D0FD",
+                BtnFace = "#FFDCF2", BtnLight = "#FFE3FA", BtnDark = "#EEB1F7", BtnPress = "#FFB9DE", Room = "#FFDDF8",
+                Paper = "#FFDDF8", Bubble = "#D8EFFF", BubbleDark = "#BAE2FC", Taskbar = "#FFC1F2", Glitch = "#B6FBFF",
                 Hot = "#F29CFF", BarBg = "#E2F5F9", BarFollow = "#CCB8F7", BarSus = "#F29CFF", BarHeat = "#FFA4D5", Curtain = "#D5B7F5";
         }
 
@@ -31,11 +31,11 @@ namespace Kaomoji
         class Step { public string Target, Text; public Func<bool> Done, When; public bool Next; }
 
         static float VW = 1280;
-        const float VH = 720, Bezel = 18, BarH = 38, SideW = 240, ToastW = 330, ToastH = 80, CoachW = 300;
+        const float VH = 720, Bezel = 10, BarH = 40, SideW = 230, ToastW = 330, ToastH = 80, CoachW = 300;
 
         GameState S;
-        App app;
-        int snsTab, dictTab;          // SNS: 0 피드, 1 DM, 2 업로드 / 사전: 0 카오모지, 1 단어
+        readonly List<App> open = new();   // 뒤에 있을수록 위
+        int snsTab, dictTab;                // SNS: 0 피드, 1 DM, 2 업로드 / 사전: 0 카오모지, 1 단어
         bool exploring, coolMenu;
         int target = -1, cardSel = -1, wordSel = -1;
         Emo eye = Emo.Neutral, mouth = Emo.Neutral;
@@ -46,29 +46,30 @@ namespace Kaomoji
         string coolFx;
         int diaryPick = -1;
         float hoverHeat = -1, hoverNext = -1;
-        Vector2 scroll;
+        readonly Dictionary<App, Vector2> scrolls = new();
 
         readonly List<Note> toasts = new();
-        readonly List<string> hqLog = new();
+        readonly List<string> hqLog = new(), alertLog = new(); // 관제실 지시는 모행성 앱, 지시와 알림은 알림 종에 남는다
         List<Step> steps;
         int step;
+        const int TutorialSteps = 9;
         readonly HashSet<string> ordersSent = new();
         int orderDay;
         readonly Dictionary<string, Rect> anchors = new();
         Vector2 origin;
         Action pending; // 버튼 동작은 다음 Update에서 실행해 IMGUI 레이아웃 불일치를 피한다
 
-        float curtainT = -99, shutT = -99, noiseUntil = -9;
-        bool curtainSwitched = true, shutSwitched = true;
+        float openingT, curtainT = -99, shutT = -99, noiseUntil = -9;
+        bool openingDone, curtainSwitched = true, shutSwitched = true;
         Memory? sleepPick;
         int curtainDay;
 
         Font dot, body, round; // DotGothic16: 카오모지·숫자 / Gowun Dodum: 본문 / Dongle: 제목
-        GUIStyle label, small, dotStyle, faceStyle, roundStyle, panel, titleStyle, errTitle, btn, offBtn, card, bubble, stampStyle,
-                 taskbar, toastStyle, coachStyle, tabOn, tabOff, badge, darkBox;
+        GUIStyle label, small, dotStyle, faceStyle, roundStyle, panel, winStyle, titleStyle, btn, bubbleBtn, card, bubble, stampStyle,
+                 taskbar, toastStyle, coachStyle, tabOn, tabOff, badge, darkBox, paper, terminal;
         readonly Dictionary<Emo, GUIStyle> chips = new(), partBtn = new(), partSel = new();
         readonly Dictionary<string, Texture2D> texCache = new();
-        Texture2D bgDay, bgSmear, bgPurple, noise;
+        Texture2D bgDay, bgSmear, bgPurple, wave, tail, noise;
 
         // ---------- 수명 주기 ----------
 
@@ -85,39 +86,42 @@ namespace Kaomoji
         void NewGame(HashSet<Feature> off)
         {
             S = new GameState { Off = off };
-            app = App.None; exploring = coolMenu = false;
+            open.Clear(); exploring = coolMenu = false;
             replyFx.Clear(); uploadFx = null; dmFx = null; coolFx = null;
-            toasts.Clear(); hqLog.Clear(); ordersSent.Clear(); step = 0;
+            toasts.Clear(); hqLog.Clear(); alertLog.Clear(); ordersSent.Clear(); step = 0;
+            openingT = Time.time; openingDone = false;
             bool Morning1() => S.Day == 1 && S.Slot == Slot.Morning;
             steps = new List<Step>
             {
-                new() { Target = "state", Text = $"관제실이다. 이 태블릿은 우리가 지켜본다.\n임무: {Balance.Days}일 안에 팔로워 {Balance.FollowerGoal:#,0}. 들키지 마라.", Next = true },
-                new() { Target = "dm", Text = "아침 DM이다. 상대 기분에 맞는 눈을 골라 보내라.", Done = () => S.Dm.R != null && dmFx == null },
+                new() { Target = "state", Text = "언어를 모르는 바보야~ 카오모지로 소통해~\n우선 배워볼까~?", Next = true },
+                new() { Target = "state", Text = $"임무: {Balance.Days}일 안에 팔로워 {Balance.FollowerGoal:#,0}.\n들키지 마라. 이 태블릿은 우리가 녹화한다.", Next = true },
+                new() { Target = "dm", Text = "아침 DM이다. 상대 기분에 맞는 눈을 골라\n[리액션]하라.", Done = () => S.Dm.R != null && dmFx == null },
                 new() { Target = "btn_explore", Text = "[탐색]하라.", Done = () => exploring || !Morning1() },
                 new() { Target = "post_0", Text = "■는 네가 못 읽는 글자다.\n이모지와 사진으로 기분을 짐작하라.", Next = true, Done = () => !Morning1(), When = () => exploring },
-                new() { Target = "reply_0", Text = "[답장] → 눈과 입 → [보내기].", Done = () => S.Replies.Any(r => r != null) || !Morning1(), When = () => exploring },
-                new() { Target = "close", Text = "다 답했으면 × 로 닫아라.\n닫아야 시간이 흐른다.", Done = () => !Morning1(), When = () => S.Replies.All(r => r != null) },
+                new() { Target = "reply_0", Text = "[답장] → 눈과 입 → [보내기].", Done = () => S.Replies.Any(r => r != null) || !Morning1(), When = () => exploring && target < 0 },
+                new() { Target = "close_Sns", Text = "다 답했으면 × 로 닫아라.\n닫아야 시간이 흐른다.", Done = () => !Morning1(), When = () => S.Replies.All(r => r != null) },
                 new() { Target = "btn_explore", Text = "오후다. 밤까지 같은 식으로.", Next = true, Done = () => S.Day > 1 || S.Slot == Slot.Sleep },
                 new() { Target = "diary", Text = "오늘 장면 하나를 골라 붙여라.\n그 장면이 내일을 돕는다.", Done = () => S.Day > 1, When = () => S.Slot == Slot.Sleep },
             };
         }
 
-        // 관제실 = 튜토리얼: 처음 마주친 순간 코치 상자로 한 번. 하루 하나까지 (급한 것은 바로)
+        // 관제실 = 튜토리얼: 처음 마주친 순간 코치 상자로 한 번. 하루 하나까지 (급한 것은 바로). 16-3 '짧게 설명'만
         IEnumerable<(string key, string target, string text, bool urgent, Func<bool> when)> Orders() => new (string, string, string, bool, Func<bool>)[]
         {
             ("card", "btn_upload", "맞힌 글은 소재가 된다. [업로드]에 써라.", false, () => S.On(Feature.Upload) && S.Cards.Count > 0),
             ("heat", "bar_heat", "머리가 뜨겁다. 해독 과열이 100이면 위험하다.\n잠이 조금 식혀 준다.", true, () => S.Heat >= Balance.NoiseFrom),
             ("sus", "bar_sus", "!? 의심도. 100이면 끝이다.", true, () => S.Sus > 0),
             ("home", "btn_cool", "[냉각]: 고향 주파수로 식힐 수 있다.", false, () => S.On(Feature.HomeFreq)),
-            ("words", "icon_dict", "기호 묶음이 보인다. [사전]에서 그림을 짝지어라.\n셋이 모이면 확인할 수 있다.", false, () => S.On(Feature.Words) && S.SeenWords.Count > 0),
+            ("words", "icon_Dict", "기호 묶음이 보인다. [사전]에서 그림을 짝지어라.\n셋이 모이면 확인할 수 있다.", false, () => S.On(Feature.Words) && S.SeenWords.Count > 0),
         };
 
         Step Cur => step < steps.Count ? steps[step] : null;
-        bool Overlay => !CurtainDone || !ShutDone;
+        bool Overlay => !openingDone || !CurtainDone || !ShutDone;
         bool CoachVisible => Cur != null && !Overlay && S.Ending == Ending.None && (Cur.When?.Invoke() ?? true);
 
         void Update()
         {
+            S.Tutorial = step < TutorialSteps;
             if (pending != null) { var a = pending; pending = null; a(); }
             while (Cur?.Done?.Invoke() == true) step++;
             if (Cur == null && !Overlay && S.Ending == Ending.None
@@ -127,7 +131,7 @@ namespace Kaomoji
                 if (!o.urgent) orderDay = S.Day;
                 steps.Add(new Step { Target = o.target, Text = o.text, Next = true });
             }
-            if (Cur != null && (hqLog.Count == 0 || hqLog[hqLog.Count - 1] != Cur.Text) && CoachVisible) hqLog.Add(Cur.Text);
+            if (CoachVisible && (hqLog.Count == 0 || hqLog[hqLog.Count - 1] != Cur.Text)) { hqLog.Add(Cur.Text); alertLog.Add("📡 " + Cur.Text); }
             if (S.NoiseMsg != null)
             {
                 noiseUntil = Time.time + 1f; // 그림체 밖에서 덮치는 노이즈 1초. 팔레트 예외는 이것뿐
@@ -163,40 +167,68 @@ namespace Kaomoji
 
         void ResetDayView()
         {
-            app = App.None; exploring = coolMenu = false;
+            open.Clear(); exploring = coolMenu = false; // 날이 바뀌면 열린 창은 모두 닫힌다
             replyFx.Clear(); uploadFx = null; dmFx = null; coolFx = null; diaryPick = -1; target = -1; cardSel = -1;
             eye = mouth = Emo.Neutral; decor = null;
             if (Growth.TryGetValue(S.Day, out var g)) Toast("★ 성장", $"{g.stamp}  {g.what}");
         }
 
-        void Toast(string title, string body) => toasts.Add(new Note { Title = title, Body = body, T0 = Time.time });
+        void Toast(string title, string body)
+        {
+            toasts.Add(new Note { Title = title, Body = body, T0 = Time.time });
+            alertLog.Add($"{title}  {body}");
+        }
 
         void OnGUI()
         {
             InitStyles();
             if (Event.current.type == EventType.Repaint) { hoverHeat = hoverNext; hoverNext = -1; }
-            if (Overlay && Event.current.type == EventType.MouseDown) Event.current.Use(); // 막·셧다운 중엔 아무것도 못 누른다
+            if (Overlay && Event.current.type == EventType.MouseDown)
+            {
+                if (!openingDone && OpeningTyped) openingDone = true; // 오프닝은 다 찍히고 누르면 끝
+                Event.current.Use(); // 막·셧다운 중엔 아무것도 못 누른다
+            }
+            // 화면 바깥 여백 없이 태블릿이 꽉 찬다: 높이에 맞추고 남는 가로는 태블릿을 넓힌다
             GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Tex(Pal.Letterbox));
             float k = Mathf.Min(Screen.height / (VH + Bezel * 2), Screen.width / (1280 + Bezel * 2));
             VW = Screen.width / k - Bezel * 2;
             GUI.matrix = Matrix4x4.TRS(new Vector3((Screen.width - VW * k) / 2, (Screen.height - VH * k) / 2, 0), Quaternion.identity, new Vector3(k, k, 1));
 
+            // 상태별 화면 색: 정상 핑크 8비트 / 의심도 50+ 보라 [가안] / 과열 70+ 번짐
             GUI.DrawTexture(new Rect(0, 0, VW, VH), S.Sus >= 50 ? bgPurple : S.Heat >= Balance.NoiseFrom || S.BrokeDown ? bgSmear : bgDay);
             DrawTaskbar();
             DrawState();
+            DrawPoster();
             DrawButtons();
-            DrawCenter();
-            GUI.Box(new Rect(-Bezel, -Bezel, VW + Bezel * 2, VH + Bezel * 2), GUIContent.none, Framed(Pal.Bezel));
+            DrawRoom();
+            GUI.Box(new Rect(-Bezel, -Bezel, VW + Bezel * 2, VH + Bezel * 2), GUIContent.none, Framed(Pal.Bezel, 10));
+
+            foreach (var a in open.ToList())
+                GUI.Window((int)a, WinRect(a), _ => DrawWin(a), GUIContent.none, winStyle);
             DrawToasts();
             if (CoachVisible) DrawCoach();
             DrawCurtain();
             DrawShutdown();
+            DrawOpening();
             DrawNoise();
         }
 
         // ---------- 공통 ----------
 
-        Rect Center => new(SideW + 20, BarH + 10, VW - SideW * 2 - 40, VH - BarH - 20);
+        Rect Room => new(SideW + 20, BarH + 10, VW - SideW * 2 - 40, VH - BarH - 20);
+
+        // 앱 창은 가운데 위 정해진 자리. SNS와 사전은 나란히 놓여도 화면이 꽉 차지 않는다
+        Rect WinRect(App a)
+        {
+            var r = Room;
+            float h = r.height - 20;
+            return a switch
+            {
+                App.Sns => new Rect(r.x - 6, r.y + 10, 470, h),
+                App.Dict => new Rect(r.xMax - 384, r.y + 30, 390, h - 40),
+                _ => new Rect(r.center.x - 210, r.y + 50, 420, h - 80),
+            };
+        }
 
         void Area(Rect r, GUIStyle st) { origin = r.position; GUILayout.BeginArea(r, st); }
 
@@ -212,11 +244,12 @@ namespace Kaomoji
             if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition)) hoverNext = S.Heat + h;
         }
 
+        // 못 하는 버튼도 회색으로 칠하지 않는다. 그대로 두고, 누르면 이유를 보여 준다
         bool Btn(string t, Action act, bool on = true, GUIStyle st = null, params GUILayoutOption[] o)
         {
-            if (!GUILayout.Button(t, on ? st ?? btn : offBtn, o) || !on) return false;
-            pending = act;
-            return true;
+            if (!GUILayout.Button(t, st ?? btn, o)) return false;
+            if (on) pending = act; else Toast("!", "지금은 못 한다");
+            return on;
         }
 
         static string Fmt(Delta d)
@@ -233,187 +266,242 @@ namespace Kaomoji
             GUILayout.EndHorizontal();
         }
 
-        void TitleBar(string title, Action onClose, string key = "close")
+        // 제목줄: 양 끝 작은 네모 장식
+        void TitleBar(string title, Action onClose, string key = null)
         {
             GUILayout.BeginHorizontal(titleStyle);
-            GUILayout.Label("■ " + title, dotStyle);
+            GUILayout.Label("▪ " + title, dotStyle);
             GUILayout.FlexibleSpace();
-            if (onClose != null) { Btn("×", onClose, true, btn, GUILayout.Width(30)); Mark(key); }
+            if (onClose != null) { Btn("×", onClose, true, btn, GUILayout.Width(28)); if (key != null) Mark(key); }
+            GUILayout.Label("▪", dotStyle, GUILayout.Width(12));
             GUILayout.EndHorizontal();
         }
 
-        // ---------- 작업표시줄 ----------
+        // ---------- 작업표시줄: 왼쪽 앱 넷, 오른쪽 DAY·시간대·알림 종 ----------
+
+        static string AppName(App a) => a switch { App.Sns => "SNS", App.Dict => "사전", App.Traits => "특성", App.Home => "모행성", App.Alerts => "알림", _ => "설정" };
+        static string AppIcon(App a) => a switch { App.Sns => "♥", App.Dict => "Aa", App.Traits => "🎓", App.Home => "📡", App.Alerts => "🔔", _ => "⚙" };
 
         void DrawTaskbar()
         {
-            GUILayout.BeginArea(new Rect(0, 0, VW, BarH), taskbar);
-            origin = Vector2.zero;
+            Area(new Rect(0, 0, VW, BarH), taskbar);
             GUILayout.BeginHorizontal();
-            foreach (var (a, label, key) in new[] { (App.Sns, "SNS", "icon_sns"), (App.Dict, "사전", "icon_dict"), (App.Traits, "특성", "icon_traits"), (App.Home, "모행성", "icon_home"), (App.Settings, "⚙", "icon_set") })
+            foreach (var a in new[] { App.Sns, App.Dict, App.Traits, App.Home })
             {
-                Btn(label, () => Toggle(a), true, app == a ? tabOn : tabOff, GUILayout.Width(a == App.Settings ? 40 : 90));
-                Mark(key);
+                GUILayout.BeginVertical(GUILayout.Width(96));
+                Btn($"{AppIcon(a)} {AppName(a)}", () => Toggle(a), true, tabOff, GUILayout.Height(28));
+                Mark($"icon_{a}");
+                var r = GUILayoutUtility.GetLastRect();
+                if (open.Contains(a)) GUI.DrawTexture(new Rect(r.x + 8, r.yMax, r.width - 16, 3), Tex(Pal.Hot)); // 열린 앱 표시
+                GUILayout.EndVertical();
             }
             GUILayout.FlexibleSpace();
             string slot = S.Slot switch { Slot.Morning => "오전", Slot.Afternoon => "오후", _ => "밤" };
             GUILayout.Label($"DAY {S.Day:00}  {slot}", new GUIStyle(dotStyle) { fontSize = 20 });
-            GUILayout.Space(12);
+            Btn("🔔", () => Toggle(App.Alerts), true, tabOff, GUILayout.Width(40), GUILayout.Height(28));
+            Btn("⚙", () => Toggle(App.Settings), true, tabOff, GUILayout.Width(40), GUILayout.Height(28));
             GUILayout.EndHorizontal();
             GUILayout.EndArea();
         }
 
-        // 아이콘을 다시 누르면 닫힌다. 탐색·업로드 중인 SNS를 닫으면 행동이 끝난다
+        // 같은 아이콘을 한 번 더 누르면 닫힌다
         void Toggle(App a)
         {
-            if (app == a) { CloseApp(); return; }
-            if (app == App.Sns && (exploring || uploadFx != null)) CloseApp();
-            app = a;
-            scroll = Vector2.zero;
+            if (open.Contains(a)) { Close(a); return; }
+            open.Add(a);
+            scrolls[a] = Vector2.zero;
             if (a == App.Sns && !exploring) snsTab = S.Dm.R == null ? 1 : 0;
         }
 
-        void CloseApp()
+        void OpenSns(int tab)
         {
-            if (app == App.Sns && S.Busy) S.EndAction();
-            if (app == App.Sns) { exploring = false; replyFx.Clear(); uploadFx = null; target = -1; cardSel = -1; }
-            app = App.None;
+            if (!open.Contains(App.Sns)) open.Add(App.Sns);
+            open.Remove(App.Sns); open.Add(App.Sns); // 맨 위로
+            snsTab = tab; scrolls[App.Sns] = Vector2.zero; target = -1;
         }
 
-        // ---------- 왼쪽 State ----------
+        // 탐색·업로드 중인 SNS를 닫으면 행동이 끝나고 시간이 흐른다
+        void Close(App a)
+        {
+            if (a == App.Sns)
+            {
+                if (S.Busy) S.EndAction();
+                exploring = false; replyFx.Clear(); uploadFx = null; target = -1; cardSel = -1;
+            }
+            open.Remove(a);
+        }
+
+        void DrawWin(App a)
+        {
+            origin = WinRect(a).position;
+            TitleBar(AppName(a), () => Close(a), $"close_{a}");
+            scrolls[a] = GUILayout.BeginScrollView(scrolls.TryGetValue(a, out var sc) ? sc : Vector2.zero); // 세로만
+            switch (a)
+            {
+                case App.Sns: DrawSns(); break;
+                case App.Dict: DrawDict(); break;
+                case App.Traits: DrawTraits(); break;
+                case App.Home: foreach (var m in Enumerable.Reverse(hqLog)) GUILayout.Label($"> {m}", bubble); break;
+                case App.Alerts: foreach (var m in Enumerable.Reverse(alertLog)) GUILayout.Label(m, card); break;
+                case App.Settings: DrawSettings(); break;
+            }
+            GUILayout.EndScrollView();
+            // [가안] 창 위에 걸터앉은 버섯 괴생물
+            if (a == App.Sns || a == App.Dict) GUI.Label(new Rect(WinRect(a).width - 90, 2, 60, 24), "🍄(･ω･)", dotStyle);
+        }
+
+        // ---------- 왼쪽: State 창 + 감정 포스터 ----------
 
         void DrawState()
         {
-            Area(new Rect(10, BarH + 10, SideW, VH - BarH - 20), panel);
-            GUILayout.Label(S.LastFace ?? "(・_・)", faceStyle, GUILayout.Height(70));
+            Area(new Rect(10, BarH + 10, SideW, 400), panel);
+            TitleBar("State", null);
+            GUILayout.Label(S.LastFace ?? "(・_・)", faceStyle, GUILayout.Height(64)); // 초상
             Mark("state");
-            Bar("bar_f", "♥", S.Followers, Balance.FollowerGoal, Pal.BarFollow, -1);
-            Bar("bar_sus", "!?", S.Sus, 100, Pal.BarSus, -1);
-            Bar("bar_heat", "~", S.Heat, S.HeatMax, Pal.BarHeat, hoverHeat);
-            GUILayout.Label($"🌐 정복 {Mathf.RoundToInt(S.Conquest * 100)}%", new GUIStyle(dotStyle) { fontSize = 20 });
-            GUILayout.Space(12);
-            // 감정 포스터 (장식)
-            foreach (var e in PartOrder)
-                GUILayout.Label($"{E[e].Shape} {E[e].Name}  {E[e].EyeL} {E[e].Mouth} {E[e].EyeR}", chips[e]);
+            Bar("bar_f", "팔로워 ♥", S.Followers, Balance.FollowerGoal, Pal.BarFollow, -1);
+            Bar("bar_sus", "의심도 !?", S.Sus, 100, Pal.BarSus, -1);
+            Bar("bar_heat", "해독 과열 ~", S.Heat, S.HeatMax, Pal.BarHeat, hoverHeat);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("🌐", new GUIStyle(dotStyle) { fontSize = 34 });
+            GUILayout.Label($"⚑ 정복 {Mathf.RoundToInt(S.Conquest * 100)}%", badge); // 깃발 태그
+            GUILayout.EndHorizontal();
             GUILayout.EndArea();
         }
 
-        void Bar(string key, string icon, float v, float max, string color, float preview)
+        void Bar(string key, string name, float v, float max, string color, float preview)
         {
-            GUILayout.Label(preview >= 0 ? $"{icon} {v:0} → {Mathf.Clamp(preview, 0, max):0} / {max:0}" : $"{icon} {v:#,0} / {max:#,0}", dotStyle);
-            var r = GUILayoutUtility.GetRect(SideW - 30, 14);
+            GUILayout.Label(preview >= 0 ? $"{name}  {v:0} → {Mathf.Clamp(preview, 0, max):0} / {max:0}" : $"{name}  {v:#,0} / {max:#,0}", small);
+            var r = GUILayoutUtility.GetRect(SideW - 30, 12);
             GUI.DrawTexture(r, Tex(Pal.BarBg));
             GUI.DrawTexture(new Rect(r.x, r.y, r.width * Mathf.Clamp01(v / max), r.height), Tex(color));
             if (preview >= 0) GUI.DrawTexture(new Rect(r.x + r.width * Mathf.Clamp01(preview / max) - 1, r.y - 2, 3, r.height + 4), Tex(Pal.Hot));
             Mark(key);
         }
 
-        // ---------- 오른쪽 버튼 ----------
+        // 바탕화면 감정 포스터: 이름·색·모양·대표 얼굴. 기능 없음
+        void DrawPoster()
+        {
+            Area(new Rect(10, BarH + 420, SideW, VH - BarH - 430), paper);
+            foreach (var e in PartOrder) GUILayout.Label($"{E[e].Shape} {E[e].Name}  {Face(e, e)}", chips[e]);
+            GUILayout.EndArea();
+        }
+
+        // ---------- 오른쪽: 말풍선 버튼 (아이콘 + 라벨 띠 + 말랑 SD 장면) ----------
 
         void DrawButtons()
         {
             Area(new Rect(VW - SideW - 10, BarH + 10, SideW, VH - BarH - 20), GUIStyle.none);
-            string why = S.Dm.R == null ? "✉ DM 먼저" : S.Special != null ? "★ 선물" : S.Busy ? "… 결과창" : S.Slot == Slot.Sleep ? "zZ" : null;
+            string why = S.Dm.R == null ? "✉ DM 먼저" : S.SpecialNow ? "★ 선물 먼저" : S.Busy ? "창을 닫아야 시간이 흐른다" : S.Slot == Slot.Sleep ? "zZ 잘 시간" : coolMenu ? "냉각 중" : null;
             bool can = S.CanAct && !coolMenu;
-            BigBtn("탐색", "말랑 (・ω・)🔍", "btn_explore", can, why, () => { exploring = true; app = App.Sns; snsTab = 0; target = -1; scroll = Vector2.zero; }, S.HeatPerAct);
+            BigBtn("🔍", "탐색", "말랑 (・ω・)🔍 ～", "btn_explore", can, why, () => { exploring = true; OpenSns(0); }, S.HeatPerAct);
             if (S.On(Feature.Upload))
-                BigBtn("업로드", $"말랑 (・ω・)📷  소재 {S.Cards.Count}", "btn_upload", can && S.Cards.Count > 0, why ?? (S.Cards.Count == 0 ? "소재 0" : null),
-                    () => { app = App.Sns; snsTab = 2; cardSel = 0; scroll = Vector2.zero; }, Balance.HeatAct);
+                BigBtn("📷", "업로드", $"말랑 (・ω・)📷  소재 {S.Cards.Count}", "btn_upload", can && S.Cards.Count > 0, why ?? "소재 카드 0", () => { cardSel = 0; OpenSns(2); }, Balance.HeatAct);
             if (S.On(Feature.HomeFreq) || S.On(Feature.FastCool))
-                BigBtn("냉각", "말랑 (－ω－)❄", "btn_cool", S.Dm.R != null && S.Ending == Ending.None && S.Slot != Slot.Sleep && !S.Busy, null, () => { coolMenu = true; app = App.None; }, -1);
+                BigBtn("❄", "냉각", "말랑 (－ω－) Zzz", "btn_cool", S.Dm.R != null && S.Ending == Ending.None && S.Slot != Slot.Sleep && !S.Busy, why, () => coolMenu = true, -1);
             GUILayout.EndArea();
         }
 
-        void BigBtn(string name, string scene, string key, bool on, string why, Action act, float heat)
+        void BigBtn(string icon, string name, string scene, string key, bool on, string why, Action act, float heat)
         {
-            GUILayout.BeginVertical(card);
-            Btn($"<size=26>{name}</size>\n{scene}", act, on, btn, GUILayout.Height(110));
+            if (GUILayout.Button($"<size=30>{icon}</size>\n<size=22><b>{name}</b></size>\n{scene}", bubbleBtn, GUILayout.Height(132)))
+                if (on) pending = act; else Toast("!", why ?? "지금은 못 한다");
             if (on && heat > 0) HoverHeat(heat);
             Mark(key);
-            if (!on && why != null) GUILayout.Label(why, badge); // 회색 대신 배지로 이유
-            GUILayout.EndVertical();
-            GUILayout.Space(8);
+            var r = GUILayoutUtility.GetLastRect();
+            GUI.DrawTexture(new Rect(r.x + 26, r.yMax - 2, 18, 12), tail); // 말풍선 꼬리
+            if (!on && why != null) GUI.Label(new Rect(r.xMax - 128, r.y - 6, 132, 22), why, badge); // 회색 대신 배지
+            GUILayout.Space(22);
         }
 
-        // ---------- 가운데 화면 ----------
+        // ---------- 가운데: 주인공의 방. 기본 / 일반 이벤트(DM) / 특수 이벤트 ----------
 
-        void DrawCenter()
+        void DrawRoom()
         {
-            var r = Center;
-            Area(r, S.Sus >= 50 ? Framed(Pal.Purple) : panel);
+            var r = Room;
+            Area(r, S.Sus >= 50 ? Framed(Pal.Purple, 4) : panel);
             if (S.Ending != Ending.None && CurtainDone && ShutDone) DrawEnding();
-            else if (app != App.None) DrawApp();
-            else if (S.Special is { } sp) DrawSpecial(sp.who, sp.lv);
+            else if (S.SpecialNow) DrawSpecial(S.Special.Value.who, S.Special.Value.lv);
             else if (S.Dm.R == null || dmFx != null) DrawDm();
             else if (coolMenu || coolFx != null) DrawCool();
             else if (S.Slot == Slot.Sleep) DrawDiary();
             else DrawIdle();
             GUILayout.EndArea();
+            // 과열 70+: 화면이 찢어진 줄무늬로 덮인다 (움직이지 않는다)
+            if (S.Heat >= Balance.NoiseFrom || S.BrokeDown)
+                for (int i = 0; i < 6; i++)
+                    GUI.DrawTexture(new Rect(r.x + (i * 53 + S.Day * 17) % 120, r.y + 40 + i * (r.height - 80) / 6 + (i * 29 % 30), r.width - 140, 3 + i % 3 * 2), Tex(i % 2 == 0 ? Pal.Glitch : Pal.Hot));
         }
 
-        // 기본 화면: 픽셀 주인공, REC, 배터리. 과열이 오를수록 외계인처럼, 의심이 높으면 어그로 차림
+        // 기본: 네 모서리 촬영 프레임, 오른쪽 위 REC, 배터리. 과열이 오를수록 외계인처럼, 의심이 높으면 어그로 차림
         void DrawIdle()
         {
+            var r = Room;
+            foreach (var (x, y) in new[] { (12f, 12f), (r.width - 52, 12f), (12f, r.height - 52), (r.width - 52, r.height - 52) })
+            {
+                GUI.DrawTexture(new Rect(x + (x > 20 ? 36 : 0), y, 4, 40), Tex(Pal.Line));
+                GUI.DrawTexture(new Rect(x, y + (y > 20 ? 36 : 0), 40, 4), Tex(Pal.Line));
+            }
             GUILayout.BeginHorizontal();
-            GUILayout.Label("● REC", dotStyle);
-            GUILayout.FlexibleSpace();
             int bat = Mathf.Clamp(4 - (int)(S.Heat / 25), 0, 4);
+            GUILayout.Space(40);
             GUILayout.Label(new string('▮', bat) + new string('▯', 4 - bat), dotStyle);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label("● REC", dotStyle);
+            GUILayout.Space(40);
             GUILayout.EndHorizontal();
             GUILayout.FlexibleSpace();
-            string face = S.Heat < 40 ? "(・_・)" : S.Heat < 70 ? "(・_・;)" : S.Heat < 100 ? "ζ(ﾟ_ﾟ;)ζ" : "ζζ(ﾟДﾟ)ζζ";
-            if (S.BrokeDown) face = "ζ" + face + "ζ";
-            GUILayout.Label(face, new GUIStyle(faceStyle) { fontSize = 80 });
-            GUILayout.Label(S.Sus >= 50 ? "✚ ▓▓▓ ✚" : "◎ ☆ □", new GUIStyle(faceStyle) { fontSize = 30 });
+            GUILayout.Label(Hero(), new GUIStyle(faceStyle) { fontSize = 72 });
+            GUILayout.Label(S.Sus >= 50 ? "✚ ▓ 마스크 ▓ ✚\n♥̶ 꾸맨 하트" : "◎ ☆ □\n소매 ∩∩ 루즈삭스", new GUIStyle(faceStyle) { fontSize = 22 });
             GUILayout.FlexibleSpace();
         }
 
-        void DrawApp()
+        // 주인공 얼굴: 머리 다발(사실 눈) + 과열에 따라 촉수·글리치
+        string Hero()
         {
-            string title = app switch { App.Sns => "SNS", App.Dict => "사전", App.Traits => "특성", App.Home => "모행성 관제실", _ => "설정" };
-            TitleBar(title, () => CloseApp());
-            scroll = GUILayout.BeginScrollView(scroll); // 세로만. 튜토리얼 대상은 맨 위라 스크롤 전 좌표로 충분
-            switch (app)
-            {
-                case App.Sns: DrawSns(); break;
-                case App.Dict: DrawDict(); break;
-                case App.Traits: DrawTraits(); break;
-                case App.Home: DrawHome(); break;
-                case App.Settings: DrawSettings(); break;
-            }
-            GUILayout.EndScrollView();
+            string face = S.Heat < 40 ? "(・_・)" : S.Heat < 70 ? "(・_・;)" : S.Heat < 100 ? "ζ(ﾟ_ﾟ;)ζ" : "ζζ(ﾟДﾟ)ζζ";
+            if (S.BrokeDown) face = "ζ" + face.Replace('・', '▒') + "ζ";
+            return "◉ ◉\n" + face;
         }
 
-        // ---------- DM (아침, 행동 칸을 쓰지 않는다) ----------
-
+        // 일반 이벤트: 픽셀 캐릭터 둘이 마주 서고 아래 대사창, 대사창 오른쪽에 리액션 버튼 (페르소나식)
         void DrawDm()
         {
             var d = S.Dm;
             TitleBar($"✉ DM · {d.Who.Name}", null);
-            GUILayout.Space(10);
             GUILayout.BeginHorizontal();
-            GUILayout.Label(d.Who.Icon, new GUIStyle(faceStyle) { fontSize = 40 }, GUILayout.Width(180));
-            GUILayout.BeginVertical(bubble);
-            if (S.On(Feature.Typing) && d.R == null) GUILayout.Label(new string('…', d.Msg.Strength), dotStyle);
-            GUILayout.Label(d.Who.Kaomoji ? d.Msg.Text : Censor(d.Msg.Text, d.Who.Id.Length * 13 + S.Day, d.Who.Foreign ? 3 : 0), new GUIStyle(label) { fontSize = 22 });
-            GUILayout.EndVertical();
+            GUILayout.Label(Hero() + "\n" + (dmFx == null ? Face(eye, mouth) : d.Reply), new GUIStyle(faceStyle) { fontSize = 34 });
+            GUILayout.FlexibleSpace();
+            GUILayout.Label("◁ ▷", new GUIStyle(faceStyle) { fontSize = 22 });
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(d.Who.Icon + "\n" + (dmFx == null ? "" : Face(d.Msg.Mood, d.Msg.Mood)), new GUIStyle(faceStyle) { fontSize = 34 });
             GUILayout.EndHorizontal();
-            Mark("dm");
-            GUILayout.Space(10);
+            GUILayout.FlexibleSpace();
             if (dmFx is { } fx)
             {
-                GUILayout.Label($"{d.Reply}   →   {Face(d.Msg.Mood, d.Msg.Mood)}", new GUIStyle(faceStyle) { fontSize = 34 });
                 Stamp(fx.r, fx.delta);
                 if (fx.mouth is { } m) GUILayout.Label($"입 획득  {E[m].Mouth}", chips[m]);
                 Hearts(d.Who);
-                Btn("▶", () => dmFx = null);
-                return;
             }
-            Builder(() =>
+            else Builder(null, Balance.HeatAct);
+            GUILayout.BeginHorizontal(paper); // 대사창
+            GUILayout.BeginVertical();
+            GUILayout.Label(d.Who.Name, dotStyle);
+            if (S.On(Feature.Typing) && d.R == null) GUILayout.Label(new string('…', d.Msg.Strength), dotStyle);
+            GUILayout.Label(d.Who.Kaomoji ? d.Msg.Text : Censor(d.Msg.Text, d.Who.Id.Length * 13 + S.Day, d.Who.Foreign ? 3 : 0), new GUIStyle(label) { fontSize = 22 });
+            GUILayout.EndVertical();
+            Mark("dm");
+            if (dmFx != null) Btn("▶", () => dmFx = null, true, btn, GUILayout.Width(90), GUILayout.Height(70));
+            else
             {
-                var res = S.AnswerDm(eye, mouth);
-                dmFx = (res.r, res.mouth, Fmt(res.d));
-                eye = mouth = Emo.Neutral;
-            }, Balance.HeatAct);
+                Btn("리액션", () =>
+                {
+                    var res = S.AnswerDm(eye, mouth);
+                    dmFx = (res.r, res.mouth, Fmt(res.d));
+                    eye = mouth = Emo.Neutral;
+                }, true, btn, GUILayout.Width(90), GUILayout.Height(70));
+                HoverHeat(Balance.HeatAct);
+            }
+            GUILayout.EndHorizontal();
         }
 
         void Hearts(Person p)
@@ -423,44 +511,42 @@ namespace Kaomoji
             GUILayout.Label($"{p.Icon}  {new string('♥', lv)}{new string('♡', 3 - lv)}{partial}", dotStyle);
         }
 
-        // 호감 레벨업 특수 이벤트: SD 장면 + 선지 둘. 보상은 장식
+        // 특수 이벤트: 위쪽이 물결로 바뀌고 SD 캐릭터, 아래에 선지 둘. 보상은 장식
         void DrawSpecial(Person p, int lv)
         {
-            TitleBar($"★ {p.Name} ♥{lv}", null);
-            GUILayout.FlexibleSpace();
-            GUILayout.Label($"✦ {p.Icon} ✦  (・ω・)", new GUIStyle(faceStyle) { fontSize = 44 });
+            GUI.DrawTexture(new Rect(0, 0, Room.width, 60), wave);
+            GUILayout.Space(70);
+            GUILayout.Label($"✦ {p.Icon} ♥{lv} ✦\n(＾ω＾)ノ", new GUIStyle(faceStyle) { fontSize = 44 });
             GUILayout.Label(p.Special, new GUIStyle(label) { fontSize = 20, alignment = TextAnchor.MiddleCenter });
-            GUILayout.Space(16);
-            GUILayout.BeginHorizontal();
-            for (int k = 0; k < p.Gifts.Length; k++) { int kk = k; Btn($"{Face(Emo.Neutral, Emo.Neutral, p.Gifts[k])}\n{p.Gifts[k].Name}", () => S.ChooseGift(kk), true, btn, GUILayout.Height(90)); }
-            GUILayout.EndHorizontal();
             GUILayout.FlexibleSpace();
+            GUILayout.BeginHorizontal();
+            for (int k = 0; k < p.Gifts.Length; k++) { int kk = k; Btn($"{Face(Emo.Neutral, Emo.Neutral, p.Gifts[k])}\n{p.Gifts[k].Name}", () => S.ChooseGift(kk), true, bubbleBtn, GUILayout.Height(90)); }
+            GUILayout.EndHorizontal();
         }
 
         // ---------- 냉각 ----------
 
         void DrawCool()
         {
-            TitleBar("❄ 냉각", coolFx != null ? null : () => coolMenu = false);
+            TitleBar("❄ 냉각", coolFx != null ? null : () => coolMenu = false, "close_cool");
             GUILayout.FlexibleSpace();
             if (coolFx != null)
             {
                 GUILayout.Label("📡 ∿∿∿∿∿  (－ω－)", new GUIStyle(faceStyle) { fontSize = 40 });
                 GUILayout.Label(coolFx, new GUIStyle(dotStyle) { alignment = TextAnchor.MiddleCenter, fontSize = 22 });
                 Btn("▶", () => { coolFx = null; S.EndAction(); });
-                Mark("close");
                 GUILayout.FlexibleSpace();
                 return;
             }
             if (S.On(Feature.HomeFreq))
             {
-                Btn($"고향 주파수\n~{Balance.HomeFreq - S.CoolBonus:0}", () => { coolMenu = false; coolFx = Fmt(S.CoolHome()); }, S.CanAct, btn, GUILayout.Height(80));
+                Btn($"📡 고향 주파수\n~{Balance.HomeFreq - S.CoolBonus:0}  · 이 시간대 피드를 못 본다", () => { coolMenu = false; coolFx = Fmt(S.CoolHome()); }, S.CanAct, bubbleBtn, GUILayout.Height(80));
                 HoverHeat(Balance.HomeFreq - S.CoolBonus);
             }
             if (S.On(Feature.FastCool))
             {
-                Btn($"급성 냉각\n~{Balance.FastCool - S.CoolBonus:0}  · 오늘 기억 하나가 지워진다{(S.FastCoolRisky ? "  · !?+10" : "")}",
-                    () => { coolMenu = false; Toast("❄ 급성 냉각", Fmt(S.CoolFast())); }, !S.FastCoolUsed, btn, GUILayout.Height(80));
+                Btn($"🧊 급성 냉각\n~{Balance.FastCool - S.CoolBonus:0}  · 오늘 기억 하나가 지워진다{(S.FastCoolRisky ? "  · !?+10" : "")}",
+                    () => { coolMenu = false; Toast("🧊 급성 냉각", Fmt(S.CoolFast())); }, !S.FastCoolUsed, bubbleBtn, GUILayout.Height(80));
                 HoverHeat(Balance.FastCool - S.CoolBonus);
             }
             GUILayout.FlexibleSpace();
@@ -476,33 +562,34 @@ namespace Kaomoji
         void DrawDiary()
         {
             TitleBar($"그림일기 · DAY {S.Day}", null);
+            GUILayout.BeginVertical(paper);
             GUILayout.FlexibleSpace();
             GUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
             for (int i = 0; i < S.Scenes.Count; i++)
             {
                 int ii = i;
-                Btn($"<size=34>{Sticker(S.Scenes[i])}</size>", () => diaryPick = ii, true, diaryPick == i ? tabOn : card, GUILayout.Width(120), GUILayout.Height(100));
+                Btn($"<size=34>{Sticker(S.Scenes[i])}</size>", () => diaryPick = ii, true, diaryPick == i ? tabOn : card, GUILayout.Width(110), GUILayout.Height(100));
             }
-            for (int i = 0; i < S.Erased; i++) GUILayout.Label("", darkBox, GUILayout.Width(120), GUILayout.Height(100)); // 지워진 기억
+            for (int i = 0; i < S.Erased; i++) GUILayout.Label("", darkBox, GUILayout.Width(110), GUILayout.Height(100)); // 지워진 기억
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             Mark("diary");
             if (Growth.TryGetValue(S.Day, out var g)) GUILayout.Label($"도장  {g.stamp}", new GUIStyle(stampStyle) { fontSize = 30 });
-            GUILayout.Space(12);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndVertical();
             Btn("zZ", () =>
             {
                 sleepPick = diaryPick >= 0 ? S.Scenes[diaryPick] : null;
                 curtainT = Time.time; curtainSwitched = false; curtainDay = S.Day;
             }, S.Scenes.Count == 0 || diaryPick >= 0);
-            GUILayout.FlexibleSpace();
         }
 
         // ---------- SNS ----------
 
         void DrawSns()
         {
-            if (!exploring && cardSel < 0)
+            if (!exploring && snsTab != 2)
             {
                 GUILayout.BeginHorizontal();
                 Btn("피드", () => snsTab = 0, true, snsTab == 0 ? tabOn : tabOff);
@@ -551,6 +638,7 @@ namespace Kaomoji
                 GUILayout.Label($"{d.Who.Icon}  {(d.Who.Kaomoji ? d.Msg.Text : Censor(d.Msg.Text, d.Who.Id.Length, d.Who.Foreign ? 3 : 0))}   ↩ {d.Reply}  [{ResultName(d.R.Value)}]", bubble);
         }
 
+        // 인스타그램식: 소재 카드 하나 고르고 얼굴 조립
         void DrawUpload()
         {
             if (uploadFx is { } u)
@@ -558,7 +646,7 @@ namespace Kaomoji
                 GUILayout.Label($"[사진] {u.scene}", card, GUILayout.Height(80));
                 GUILayout.Label(u.face + (u.jackpot != null ? "  ⌇ᛟ⟟⌇ᚱ" : ""), new GUIStyle(faceStyle) { fontSize = 34 }); // 과열: 외계어가 섞인다
                 Stamp(u.r, u.delta + (u.jackpot == true ? "  ★×2" : ""));
-                GUILayout.Label($"♥ {S.Followers / 3 + 7:#,0}", dotStyle); // 좋아요는 팔로워에 비례
+                GUILayout.Label($"♥ {S.Followers / 3 + 7:#,0}", dotStyle); // 좋아요: 왼쪽 아래, 팔로워에 비례
                 for (int c = 0; c < u.comments; c++) GUILayout.Label($"{Handle(Pool[(c * 37 + S.Day) % Pool.Count])}  {Censor(Pool[(c * 53 + S.Day) % Pool.Count].Text, c * 31, 0)}", small);
                 return;
             }
@@ -584,11 +672,11 @@ namespace Kaomoji
             }, Balance.HeatAct, "▣ 게시");
         }
 
-        // ---------- 카오모지 조립 (DM, 답장, 업로드 공용). 눈이 감정을 정한다 ----------
+        // ---------- 카오모지 조립 (DM, 답장, 업로드 공용). 눈이 감정을 정한다. send가 null이면 보내기 버튼은 밖에 ----------
 
         void Builder(Action send, float heat, string sendLabel = "보내기")
         {
-            GUILayout.Label(Face(eye, mouth, decor), new GUIStyle(faceStyle) { fontSize = 36 });
+            if (send != null) GUILayout.Label(Face(eye, mouth, decor), new GUIStyle(faceStyle) { fontSize = 36 });
             GUILayout.BeginHorizontal();
             GUILayout.Label("눈", small, GUILayout.Width(24));
             foreach (var e in PartOrder) { var ee = e; Btn($"{E[e].EyeL} {E[e].EyeR}", () => eye = ee, true, eye == e ? partSel[e] : partBtn[e]); }
@@ -599,9 +687,10 @@ namespace Kaomoji
             {
                 var ee = e;
                 if (S.Mouths.Contains(e)) Btn(E[e].Mouth, () => mouth = ee, true, mouth == e ? partSel[e] : partBtn[e]);
-                else GUILayout.Label("?", offBtn);
+                else GUILayout.Label("?", partBtn[e]); // 아직 못 얻은 입
             }
             GUILayout.EndHorizontal();
+            if (send == null) return;
             Btn(sendLabel, send);
             HoverHeat(heat);
         }
@@ -636,7 +725,7 @@ namespace Kaomoji
 
         static bool IsHangul(char c) => c >= '가' && c <= '힣';
 
-        // ---------- 사전 · 특성 · 모행성 · 설정 ----------
+        // ---------- 사전 · 특성 · 설정 ----------
 
         void DrawDict()
         {
@@ -664,27 +753,27 @@ namespace Kaomoji
                 {
                     int ii = i;
                     string guess = S.KnownWords.Contains(i) ? $"{Words[i].Pic} {Words[i].Text}" : S.Guess.TryGetValue(i, out var g) ? $"✎ {Words[g].Pic}" : "✎ ?";
-                    Btn($"{Words[i].Glyph}\n{guess}", () => wordSel = wordSel == ii ? -1 : ii, !S.KnownWords.Contains(i), wordSel == i ? tabOn : tabOff, GUILayout.Width(110), GUILayout.Height(60));
+                    Btn($"{Words[i].Glyph}\n{guess}", () => wordSel = wordSel == ii ? -1 : ii, !S.KnownWords.Contains(i), wordSel == i ? tabOn : tabOff, GUILayout.Width(100), GUILayout.Height(60));
                 }
                 int pg = page;
                 if (S.PageReady(page) && !S.KnownWords.Contains(page * PageSize))
-                    Btn("확인", () => Toast("사전", S.CheckPage(pg) ? "✔ 잉크로 확정" : "✘ 하나 이상 틀렸다"), true, btn, GUILayout.Width(70));
+                    Btn("확인", () => Toast("사전", S.CheckPage(pg) ? "✔ 잉크로 확정" : "✘ 하나 이상 틀렸다"), true, btn, GUILayout.Width(60));
                 GUILayout.EndHorizontal();
             }
             if (wordSel < 0) return;
-            GUILayout.BeginHorizontal();
-            for (int k = 0; k < Words.Length; k++) { int kk = k; Btn(Words[k].Pic, () => { S.Guess[wordSel] = kk; wordSel = -1; }, true, tabOff); }
-            GUILayout.EndHorizontal();
+            for (int row = 0; row < Words.Length; row += 6)
+            {
+                GUILayout.BeginHorizontal(); // 가로 스크롤 없이 두 줄로
+                for (int k = row; k < row + 6; k++) { int kk = k; Btn(Words[k].Pic, () => { S.Guess[wordSel] = kk; wordSel = -1; }, true, tabOff); }
+                GUILayout.EndHorizontal();
+            }
         }
 
+        // 특성: 학사모 쓴 말랑. 앞으로 얻을 성장은 보여 주지 않는다
         void DrawTraits()
         {
-            foreach (var g in Growth.Where(g => S.Day >= g.Key)) GUILayout.Label($"🎓 {g.Value.stamp}   {g.Value.what}", card); // 앞으로 얻을 성장은 보여 주지 않는다
-        }
-
-        void DrawHome()
-        {
-            foreach (var m in Enumerable.Reverse(hqLog)) GUILayout.Label($"> {m}", bubble);
+            GUILayout.Label("🎓\n(・ω・)", new GUIStyle(faceStyle) { fontSize = 30 });
+            foreach (var g in Growth.Where(g => S.Day >= g.Key)) GUILayout.Label($"{g.Value.stamp}   {g.Value.what}", card);
         }
 
         void DrawSettings()
@@ -715,27 +804,50 @@ namespace Kaomoji
             GUILayout.FlexibleSpace();
         }
 
-        // ---------- 코치 상자: 대상 아래 → 위 → 오른쪽 → 왼쪽. 대상을 가리지 않는다 ----------
+        // ---------- 코치 상자: 대상 아래 → 위 → 오른쪽 → 왼쪽. 대상·화면 밖·다른 창을 피하고 늘 맨 위 ----------
 
         void DrawCoach()
         {
             if (!anchors.TryGetValue(Cur.Target, out var t)) return;
-            float h = 92;
-            var tries = new[] { new Rect(t.x, t.yMax + 6, CoachW, h), new Rect(t.x, t.y - h - 6, CoachW, h), new Rect(t.xMax + 6, t.y, CoachW, h), new Rect(t.x - CoachW - 6, t.y, CoachW, h) };
-            var r = tries.FirstOrDefault(c => c.x >= 0 && c.y >= BarH && c.xMax <= VW && c.yMax <= VH);
+            float h = 96;
+            var wins = open.Select(WinRect).Where(w => !w.Overlaps(t)).ToList(); // 대상이 든 창은 빼고 피한다
+            var tries = new[] { new Rect(t.x, t.yMax + 8, CoachW, h), new Rect(t.x, t.y - h - 8, CoachW, h), new Rect(t.xMax + 8, t.y, CoachW, h), new Rect(t.x - CoachW - 8, t.y, CoachW, h) };
+            bool Fits(Rect c) => c.x >= 0 && c.y >= BarH && c.xMax <= VW && c.yMax <= VH;
+            var r = tries.FirstOrDefault(c => Fits(c) && !wins.Any(w => w.Overlaps(c)));
+            if (r.width == 0) r = tries.FirstOrDefault(Fits);
             if (r.width == 0) r = tries[0];
-            GUI.Box(new Rect(t.x - 3, t.y - 3, t.width + 6, t.height + 6), GUIContent.none, Framed(Pal.Hot));
-            GUILayout.BeginArea(r, coachStyle);
-            GUILayout.Label("말랑 · 관제실", dotStyle);
-            GUILayout.Label(Cur.Text, small);
-            if (Cur.Next) Btn("(・_・)ゞ", () => step++, true, btn, GUILayout.Width(90));
-            GUILayout.EndArea();
+            GUI.Window(98, r, _ =>
+            {
+                origin = r.position;
+                GUILayout.Label("말랑 · 관제실", dotStyle);
+                GUILayout.Label(Cur.Text, small);
+                if (Cur.Next) Btn("(・_・)ゞ", () => step++, true, btn, GUILayout.Width(90));
+            }, GUIContent.none, coachStyle);
+            GUI.BringWindowToFront(98);
+            GUI.Window(97, new Rect(t.x - 4, t.y - 4, t.width + 8, t.height + 8), _ => { }, GUIContent.none, Framed(Pal.Hot, 3)); // 대상 테두리
         }
 
-        // ---------- 연출: 토스트, 막, 셧다운, 노이즈 ----------
+        // ---------- 연출: 오프닝, 토스트, 막, 셧다운, 노이즈 ----------
+
+        // 오프닝: 터미널에 > 줄이 한 글자씩 → 태블릿이 켜진다. shortcut: 검은 화면 대신 가장 짙은 팔레트색(검정은 글자 전용)
+        const string OpeningText = "> 수신: 모행성 관제실\n> 님은 이 행성에 배정됨.\n> 얼른 장악하셈.\n> 녹화를 시작한다. ● REC";
+        bool OpeningTyped => (Time.time - openingT) * 18 >= OpeningText.Length;
+
+        void DrawOpening()
+        {
+            if (openingDone) return;
+            int n = Mathf.Min(OpeningText.Length, (int)((Time.time - openingT) * 18));
+            GUI.Window(94, new Rect(-Bezel, -Bezel, VW + Bezel * 2, VH + Bezel * 2), _ =>
+            {
+                GUI.Label(new Rect(80, 120, VW - 160, VH - 240), OpeningText.Substring(0, n), terminal);
+                if (OpeningTyped) GUI.Label(new Rect(80, VH - 100, VW - 160, 40), "> _ (클릭)", terminal);
+            }, GUIContent.none, darkBox);
+            GUI.BringWindowToFront(94);
+        }
 
         const float ToastRise = 0.35f, ToastHold = 3.5f;
 
+        // 오른쪽 아래에서 올라왔다가 내려간다. 제목 한 줄 + 내용
         void DrawToasts()
         {
             toasts.RemoveAll(t => Time.time - t.T0 > ToastRise * 2 + ToastHold);
@@ -745,10 +857,12 @@ namespace Kaomoji
                 float age = Time.time - t.T0;
                 float p = age < ToastRise ? age / ToastRise : age < ToastRise + ToastHold ? 1 : 1 - (age - ToastRise - ToastHold) / ToastRise;
                 float y = Mathf.Lerp(VH, VH - 10 - ToastH - (toasts.Count - 1 - i) * (ToastH + 8), 1 - (1 - p) * (1 - p));
-                GUILayout.BeginArea(new Rect(VW - ToastW - 12, y, ToastW, ToastH), toastStyle);
-                GUILayout.Label(t.Title, errTitle);
-                GUILayout.Label(t.Body, small);
-                GUILayout.EndArea();
+                GUI.Window(200 + i, new Rect(VW - ToastW - 12, y, ToastW, ToastH), _ =>
+                {
+                    GUILayout.Label("▪ " + t.Title, titleStyle);
+                    GUILayout.Label(t.Body, small);
+                }, GUIContent.none, toastStyle);
+                GUI.BringWindowToFront(200 + i);
             }
         }
 
@@ -760,12 +874,13 @@ namespace Kaomoji
             float t = Time.time - curtainT;
             if (CurtainDone) return;
             float p = t < CurtainIn ? t / CurtainIn : t < CurtainIn + CurtainHold ? 1 : 1 - (t - CurtainIn - CurtainHold) / CurtainIn;
-            float W = VW + Bezel * 2, H = (VH + Bezel * 2) * p;
-            GUI.DrawTexture(new Rect(-Bezel, -Bezel, W, H), Tex(Pal.Curtain));
-            if (p < 1) return;
-            var big = new GUIStyle(roundStyle) { fontSize = 72, alignment = TextAnchor.MiddleCenter };
-            string line = t < CurtainIn + CurtainEndText ? $"{curtainDay}일차 종료" : S.Ending != Ending.None ? "…" : $"{S.Day}일차";
-            GUI.Label(new Rect(0, VH / 2 - 60, VW, 90), line, big);
+            GUI.Window(96, new Rect(-Bezel, -Bezel, VW + Bezel * 2, Mathf.Max(1, (VH + Bezel * 2) * p)), _ =>
+            {
+                if (p < 1) return;
+                string line = t < CurtainIn + CurtainEndText ? $"{curtainDay}일차 종료" : S.Ending != Ending.None ? "…" : $"{S.Day}일차";
+                GUI.Label(new Rect(0, VH / 2 - 50, VW, 90), line, new GUIStyle(roundStyle) { fontSize = 72, alignment = TextAnchor.MiddleCenter });
+            }, GUIContent.none, Boxed(Tex(Pal.Curtain), 0));
+            GUI.BringWindowToFront(96);
         }
 
         // 셧다운: 폭주 1초 → CRT 꺼짐 0.7초 → SYSTEM HALT 약 2.9초 → 느린 REBOOT 4초 → N일차
@@ -777,49 +892,56 @@ namespace Kaomoji
             float t = Time.time - shutT;
             if (ShutDone) return;
             float W = VW + Bezel * 2, H = VH + Bezel * 2;
-            var cover = Tex(Pal.Bezel);
-            var big = new GUIStyle(dotStyle) { fontSize = 40, alignment = TextAnchor.MiddleCenter };
-            if (t < ShutRiot)
+            GUI.Window(95, new Rect(-Bezel, -Bezel, W, H), _ =>
             {
-                for (int i = 0; i < 6; i++) GUI.Label(new Rect((i * 197) % (VW - 260), (i * 131) % (VH - 60), 260, 60), "(ﾟДﾟ)⌇ᛟ⟟(ﾟДﾟ)", faceStyle);
-                return;
-            }
-            if (t < ShutOff)
-            {
-                float p = (t - ShutRiot) / (ShutOff - ShutRiot), gap = Mathf.Max(3, H * (1 - p));
-                GUI.DrawTexture(new Rect(-Bezel, -Bezel, W, (H - gap) / 2), cover);
-                GUI.DrawTexture(new Rect(-Bezel, -Bezel + (H + gap) / 2, W, (H - gap) / 2), cover);
-                return;
-            }
-            GUI.DrawTexture(new Rect(-Bezel, -Bezel, W, H), cover);
-            if (t < ShutHalt)
-            {
-                GUI.Label(new Rect(0, VH / 2 - 90, VW, 70), "(・_・)", faceStyle);
-                GUI.Label(new Rect(0, VH / 2, VW, 50), "SYSTEM HALT", big);
-                return;
-            }
-            if (t < ShutDay)
-            {
-                int bars = Mathf.RoundToInt(Mathf.Clamp01((t - ShutHalt) / LoadTime) * 16);
-                GUI.Label(new Rect(0, VH / 2 - 40, VW, 50), "REBOOT", big);
-                GUI.Label(new Rect(0, VH / 2 + 10, VW, 40), new string('▒', bars) + new string('·', 16 - bars), big);
-                return;
-            }
-            GUI.Label(new Rect(0, VH / 2 - 60, VW, 90), S.Ending != Ending.None ? "…" : $"{S.Day}일차", new GUIStyle(roundStyle) { fontSize = 72, alignment = TextAnchor.MiddleCenter });
+                var cover = Tex(Pal.Bezel);
+                var big = new GUIStyle(dotStyle) { fontSize = 40, alignment = TextAnchor.MiddleCenter };
+                if (t < ShutRiot)
+                {
+                    for (int i = 0; i < 6; i++) GUI.Label(new Rect((i * 197) % (VW - 260), (i * 131) % (VH - 60), 260, 60), "(ﾟДﾟ)⌇ᛟ⟟(ﾟДﾟ)", faceStyle);
+                    return;
+                }
+                if (t < ShutOff)
+                {
+                    float p = (t - ShutRiot) / (ShutOff - ShutRiot), gap = Mathf.Max(3, H * (1 - p));
+                    GUI.DrawTexture(new Rect(0, 0, W, (H - gap) / 2), cover);
+                    GUI.DrawTexture(new Rect(0, (H + gap) / 2, W, (H - gap) / 2), cover);
+                    return;
+                }
+                GUI.DrawTexture(new Rect(0, 0, W, H), cover);
+                if (t < ShutHalt)
+                {
+                    GUI.Label(new Rect(0, H / 2 - 90, W, 70), "(・_・)", faceStyle);
+                    GUI.Label(new Rect(0, H / 2, W, 50), "SYSTEM HALT", big);
+                    return;
+                }
+                if (t < ShutDay)
+                {
+                    int bars = Mathf.RoundToInt(Mathf.Clamp01((t - ShutHalt) / LoadTime) * 16);
+                    GUI.Label(new Rect(0, H / 2 - 40, W, 50), "REBOOT", big);
+                    GUI.Label(new Rect(0, H / 2 + 10, W, 40), new string('▒', bars) + new string('·', 16 - bars), big);
+                    return;
+                }
+                GUI.Label(new Rect(0, H / 2 - 60, W, 90), S.Ending != Ending.None ? "…" : $"{S.Day}일차", new GUIStyle(roundStyle) { fontSize = 72, alignment = TextAnchor.MiddleCenter });
+            }, GUIContent.none, GUIStyle.none);
+            GUI.BringWindowToFront(95);
         }
 
         void DrawNoise()
         {
-            float left = noiseUntil - Time.time;
-            if (left <= 0 || Event.current.type != EventType.Repaint) return;
-            noise ??= new Texture2D(160, 90) { filterMode = FilterMode.Point };
-            var px = new Color32[160 * 90];
-            for (int i = 0; i < px.Length; i++) { byte v = (byte)UnityEngine.Random.Range(0, 256); px[i] = new Color32(v, v, v, 255); }
-            noise.SetPixels32(px); noise.Apply();
-            GUI.DrawTexture(new Rect(-Bezel, -Bezel, VW + Bezel * 2, VH + Bezel * 2), noise);
+            if (noiseUntil - Time.time <= 0) return;
+            if (Event.current.type == EventType.Repaint)
+            {
+                noise ??= new Texture2D(160, 90) { filterMode = FilterMode.Point };
+                var px = new Color32[160 * 90];
+                for (int i = 0; i < px.Length; i++) { byte v = (byte)UnityEngine.Random.Range(0, 256); px[i] = new Color32(v, v, v, 255); }
+                noise.SetPixels32(px); noise.Apply();
+            }
+            GUI.Window(93, new Rect(-Bezel, -Bezel, VW + Bezel * 2, VH + Bezel * 2), _ => { if (noise != null) GUI.DrawTexture(new Rect(0, 0, VW + Bezel * 2, VH + Bezel * 2), noise); }, GUIContent.none, GUIStyle.none);
+            GUI.BringWindowToFront(93);
         }
 
-        // ---------- 스타일 ----------
+        // ---------- 스타일: 모서리가 살짝 둥근 9-slice 텍스처 ----------
 
         static Color C(string hex) { ColorUtility.TryParseHtmlString(hex, out var c); return c; }
 
@@ -832,29 +954,35 @@ namespace Kaomoji
             return texCache[hex] = t;
         }
 
-        // 볼록 테두리: 위·왼쪽 밝게, 아래·오른쪽 어둡게
-        static Texture2D Bevel(string face, string light, string dark)
+        // 둥근 모서리(반지름 5) + 1픽셀 테두리. 아래쪽 2픽셀은 그림자색으로 볼록하게
+        static Texture2D Round(string face, string line, string shade = null)
         {
-            var t = new Texture2D(4, 4) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-            for (int x = 0; x < 4; x++)
-                for (int y = 0; y < 4; y++)
-                    t.SetPixel(x, y, C(x == 0 || y == 3 ? light : x == 3 || y == 0 ? dark : face));
+            const int n = 16, rad = 5;
+            var t = new Texture2D(n, n) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            for (int x = 0; x < n; x++)
+                for (int y = 0; y < n; y++)
+                {
+                    int cx = Math.Max(0, Math.Max(rad - x, x - (n - 1 - rad))), cy = Math.Max(0, Math.Max(rad - y, y - (n - 1 - rad)));
+                    float d = Mathf.Sqrt(cx * cx + cy * cy);
+                    t.SetPixel(x, y, d > rad + 0.5f ? Color.clear : d > rad - 0.5f || x == 0 || y == 0 || x == n - 1 || y == n - 1 ? C(line) : shade != null && y <= 2 ? C(shade) : C(face));
+                }
             t.Apply();
             return t;
         }
 
         readonly Dictionary<string, GUIStyle> frames = new();
-        GUIStyle Framed(string color)
+        GUIStyle Framed(string color, int thick)
         {
-            if (frames.TryGetValue(color, out var s)) return s;
+            string key = color + thick;
+            if (frames.TryGetValue(key, out var s)) return s;
             var t = new Texture2D(40, 40) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
             for (int x = 0; x < 40; x++)
                 for (int y = 0; y < 40; y++)
-                    t.SetPixel(x, y, x < 4 || y < 4 || x >= 36 || y >= 36 ? C(color) : Color.clear);
+                    t.SetPixel(x, y, x < thick || y < thick || x >= 40 - thick || y >= 40 - thick ? C(color) : Color.clear);
             t.Apply();
-            s = new GUIStyle { border = new RectOffset(4, 4, 4, 4), padding = new RectOffset(12, 12, 12, 12) };
+            s = new GUIStyle { border = new RectOffset(thick, thick, thick, thick), padding = new RectOffset(12, 12, 12, 12) };
             s.normal.background = t;
-            return frames[color] = s;
+            return frames[key] = s;
         }
 
         static Texture2D Gradient(string a, string b)
@@ -862,6 +990,28 @@ namespace Kaomoji
             var t = new Texture2D(1, 2) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
             t.SetPixel(0, 0, C(b));
             t.SetPixel(0, 1, C(a));
+            t.Apply();
+            return t;
+        }
+
+        // 특수 이벤트 위쪽 물결
+        static Texture2D Wave(string color)
+        {
+            var t = new Texture2D(64, 16) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Repeat };
+            for (int x = 0; x < 64; x++)
+                for (int y = 0; y < 16; y++)
+                    t.SetPixel(x, y, y > 6 + 4 * Mathf.Sin(x * 2 * Mathf.PI / 32) ? C(color) : Color.clear);
+            t.Apply();
+            return t;
+        }
+
+        // 말풍선 꼬리 (아래로 뾰족)
+        static Texture2D Tail(string face)
+        {
+            var t = new Texture2D(9, 6) { filterMode = FilterMode.Point };
+            for (int x = 0; x < 9; x++)
+                for (int y = 0; y < 6; y++)
+                    t.SetPixel(x, y, x >= 5 - y && x < 4 + y ? C(face) : Color.clear);
             t.Apply();
             return t;
         }
@@ -875,7 +1025,7 @@ namespace Kaomoji
 
         GUIStyle Boxed(Texture2D bg, int pad = 10)
         {
-            var s = new GUIStyle { font = body, fontSize = 15, border = new RectOffset(1, 1, 1, 1), padding = new RectOffset(pad, pad, pad, pad), margin = new RectOffset(4, 4, 4, 4), richText = true, wordWrap = true };
+            var s = new GUIStyle { font = body, fontSize = 15, border = new RectOffset(6, 6, 6, 6), padding = new RectOffset(pad, pad, pad, pad), margin = new RectOffset(4, 4, 4, 4), richText = true, wordWrap = true };
             s.normal.background = bg;
             s.normal.textColor = Color.black;
             return Still(s);
@@ -884,7 +1034,7 @@ namespace Kaomoji
         GUIStyle Button(Texture2D face, Texture2D hover, Texture2D pressed, Font f = null)
         {
             var s = new GUIStyle { font = f ?? body, fontSize = 15, richText = true, wordWrap = true, alignment = TextAnchor.MiddleCenter,
-                border = new RectOffset(1, 1, 1, 1), padding = new RectOffset(8, 8, 6, 6), margin = new RectOffset(3, 3, 3, 3) };
+                border = new RectOffset(6, 6, 6, 6), padding = new RectOffset(8, 8, 6, 8), margin = new RectOffset(3, 3, 3, 3) };
             s.normal.background = s.focused.background = s.onNormal.background = s.onFocused.background = face;
             s.hover.background = s.onHover.background = hover;
             s.active.background = s.onActive.background = pressed;
@@ -909,39 +1059,42 @@ namespace Kaomoji
             dotStyle = Text(dot, 16); dotStyle.wordWrap = false;
             roundStyle = Text(round, 30); roundStyle.wordWrap = false;
             faceStyle = Text(dot, 46); faceStyle.alignment = TextAnchor.MiddleCenter; faceStyle.wordWrap = false;
+            terminal = Text(dot, 26);
 
-            bgDay = Gradient(Pal.BgTop, Pal.BgBottom);
-            bgSmear = Gradient(Pal.SmearTop, Pal.SmearBottom);
-            bgPurple = Gradient(Pal.PurpleDeep, Pal.Purple); // 의심도 50 이상 [가안]
+            bgDay = Gradient(Pal.BgTop, Pal.BgBottom);           // 정상: 핑크
+            bgSmear = Gradient(Pal.SmearTop, Pal.SmearBottom);   // 과열
+            bgPurple = Gradient(Pal.PurpleDeep, Pal.Purple);     // 의심도 50 이상 [가안]
+            wave = Wave(Pal.Bubble);
+            tail = Tail(Pal.Bubble);
 
-            panel = Boxed(Bevel(Pal.WinFace, Pal.Lightest, Pal.Line), 12);
-            toastStyle = Boxed(Bevel(Pal.BtnLight, Pal.Lightest, Pal.Hot), 6);
-            coachStyle = Boxed(Bevel(Pal.BtnLight, Pal.Lightest, Pal.Hot), 10);
-            card = Boxed(Bevel(Pal.Lightest, Pal.Lightest, Pal.Gray));
-            bubble = Boxed(Bevel(Pal.Bubble, Pal.Lightest, Pal.BubbleDark));
-            taskbar = Boxed(Bevel(Pal.Taskbar, Pal.Paper, Pal.BtnDark), 2);
+            panel = Boxed(Round(Pal.WinFace, Pal.Line, Pal.BarBg), 10);
+            winStyle = Boxed(Round(Pal.WinFace, Pal.Line, Pal.BarBg), 8);
+            paper = Boxed(Round(Pal.Paper, Pal.Line), 10);
+            toastStyle = Boxed(Round(Pal.BtnLight, Pal.Hot), 6);
+            coachStyle = Boxed(Round(Pal.BtnLight, Pal.Hot), 10);
+            card = Boxed(Round(Pal.Lightest, Pal.Gray));
+            bubble = Boxed(Round(Pal.Bubble, Pal.BubbleDark));
+            taskbar = Boxed(Tex(Pal.Taskbar), 4); taskbar.margin = new RectOffset(0, 0, 0, 0);
             darkBox = Boxed(Tex(Pal.Bezel), 0);
-            badge = Boxed(Bevel(Pal.Hot, Pal.Lightest, Pal.Line), 2); badge.font = dot; badge.alignment = TextAnchor.MiddleCenter;
+            badge = Boxed(Round(Pal.Hot, Pal.Line), 2); badge.font = dot; badge.fontSize = 13; badge.alignment = TextAnchor.MiddleCenter; badge.wordWrap = false;
             stampStyle = Text(round, 44); stampStyle.alignment = TextAnchor.MiddleCenter; stampStyle.wordWrap = false;
             stampStyle.border = new RectOffset(4, 4, 4, 4); stampStyle.padding = new RectOffset(10, 10, 0, 0);
-            stampStyle.normal.background = Framed(Pal.Hot).normal.background;
+            stampStyle.normal.background = Framed(Pal.Hot, 4).normal.background;
             Still(stampStyle);
-            titleStyle = Boxed(Bevel(Pal.TitleA, Pal.Lightest, Pal.TitleB), 4); // 제목줄 양 끝 네모 장식은 "■"
-            errTitle = Text(dot, 14);
-            errTitle.normal.background = Tex(Pal.ErrA); Still(errTitle);
+            titleStyle = Boxed(Round(Pal.TitleA, Pal.Line), 3); titleStyle.font = dot; titleStyle.margin = new RectOffset(0, 0, 0, 6);
 
-            btn = Button(Bevel(Pal.BtnFace, Pal.BtnLight, Pal.BtnDark), Bevel(Pal.BtnLight, Pal.Lightest, Pal.BtnDark), Bevel(Pal.BtnPress, Pal.BtnDark, Pal.BtnLight));
-            offBtn = Boxed(Bevel(Pal.Gray, Pal.Gray, Pal.Line), 6); offBtn.alignment = TextAnchor.MiddleCenter; offBtn.font = dot;
-            tabOn = Button(Bevel(Pal.TitleA, Pal.Lightest, Pal.Line), Bevel(Pal.TitleA, Pal.Lightest, Pal.Line), Bevel(Pal.TitleA, Pal.Line, Pal.Lightest));
-            tabOff = Button(Bevel(Pal.WinFace, Pal.Lightest, Pal.Line), Bevel(Pal.BtnLight, Pal.Lightest, Pal.Line), Bevel(Pal.BtnPress, Pal.Line, Pal.Lightest));
+            btn = Button(Round(Pal.BtnFace, Pal.Line, Pal.BtnDark), Round(Pal.BtnLight, Pal.Line, Pal.BtnDark), Round(Pal.BtnPress, Pal.Line));
+            bubbleBtn = Button(Round(Pal.Bubble, Pal.BubbleDark, Pal.BubbleDark), Round(Pal.Lightest, Pal.BubbleDark, Pal.BubbleDark), Round(Pal.BubbleDark, Pal.Line), dot);
+            tabOn = Button(Round(Pal.TitleA, Pal.Line), Round(Pal.TitleA, Pal.Line), Round(Pal.TitleA, Pal.Line));
+            tabOff = Button(Round(Pal.WinFace, Pal.Line), Round(Pal.BtnLight, Pal.Line), Round(Pal.BtnPress, Pal.Line));
 
             foreach (var e in PartOrder)
             {
                 var col = E[e].Color;
-                var chip = Boxed(Bevel(col, col, Pal.Line), 3); chip.font = dot; chip.wordWrap = false;
+                var chip = Boxed(Round(col, Pal.Line), 3); chip.font = dot; chip.wordWrap = false;
                 chips[e] = chip;
-                partBtn[e] = Button(Bevel(Pal.Lightest, Pal.Lightest, col), Bevel(Pal.WinFace, Pal.Lightest, col), Bevel(col, col, Pal.Lightest), dot);
-                partSel[e] = Button(Bevel(col, Pal.Lightest, Pal.Line), Bevel(col, Pal.Lightest, Pal.Line), Bevel(col, Pal.Line, Pal.Lightest), dot);
+                partBtn[e] = Button(Round(Pal.Lightest, col), Round(Pal.WinFace, col), Round(col, Pal.Line), dot);
+                partSel[e] = Button(Round(col, Pal.Line), Round(col, Pal.Line), Round(col, Pal.Line), dot);
             }
         }
     }
